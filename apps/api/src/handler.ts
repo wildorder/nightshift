@@ -52,7 +52,9 @@ import { getJobContract, listJobContracts, putJobContract } from "./operations/j
 import {
   createLineBundleUploadUrl,
   getLine,
+  postLineAccept,
   postLineAttempt,
+  postLineDiscard,
   postLinePush,
   postLineRequeue,
   postLineSettle,
@@ -180,6 +182,20 @@ export const ROUTES: readonly Route[] = [
     operation: "line.requeue",
     query: LINE_QUERY,
     handler: postLineRequeue,
+  },
+  {
+    method: "POST",
+    path: `${LINE}/accept`,
+    operation: "line.accept",
+    query: LINE_QUERY,
+    handler: postLineAccept,
+  },
+  {
+    method: "POST",
+    path: `${LINE}/discard`,
+    operation: "line.discard",
+    query: LINE_QUERY,
+    handler: postLineDiscard,
   },
 
   // An organisation's routing and examination policy (P8, D-P8-02).
