@@ -10,6 +10,7 @@ import {
   NIGHTSHIFT_CONFIG_FILE,
   type Run,
 } from "@nightshift/contracts";
+import { createFixtures, makeProgramContract } from "@nightshift/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../cli.js";
 import {
@@ -581,5 +582,197 @@ describe("nightshift land for the line program", () => {
       expect(out).not.toContain("promotion");
       expect(out).not.toContain("waiting");
     });
+  });
+});
+
+describe("nightshift line status door", () => {
+  const NOW = Date.parse("2026-10-27T13:00:00.000Z");
+  const door = (entries: object[]) => view({ door: entries });
+
+  it("lists waiting programs with branch, head, age and why", () => {
+    const out = text(
+      describeLine(
+        door([
+          { program: ALPHA, upTo: sha("d"), since: AT, why: "held" },
+          { program: BETA, upTo: sha("e"), since: "2026-10-27T12:30:00.000Z", why: "reverted" },
+        ]),
+        [],
+        NOW,
+      ),
+    );
+    expect(out).toContain("door: 2 waiting for a decision");
+    expect(out).toContain("nightshift/alpha  head ddddddd  waiting 3h");
+    expect(out).toContain("held");
+    expect(out).toContain("nightshift/beta  head eeeeeee  waiting 30m");
+    expect(out).toContain("reverted");
+    expect(out).toContain("`nightshift line accept <program>`");
+    expect(out).toContain("`nightshift line discard <program> --reason <text>`");
+  });
+
+  it("falls back to the id when the view does not name the program's branch", () => {
+    const unknown = "prog_00000000000000000000000009";
+    const out = text(
+      describeLine(door([{ program: unknown, upTo: sha("d"), since: AT, why: "held" }]), [], NOW),
+    );
+    expect(out).toContain(`${unknown} (branch unknown)  head ddddddd`);
+  });
+
+  it("lists discarded programs with who, when and why, apart from the waiting ones", () => {
+    const out = text(
+      describeLine(
+        door([
+          {
+            program: ALPHA,
+            upTo: sha("d"),
+            since: AT,
+            why: "held",
+            decision: { kind: "discarded", by: "user-1", at: AT, reason: "wrong approach" },
+          },
+          {
+            program: BETA,
+            upTo: sha("e"),
+            since: AT,
+            why: "held",
+            decision: { kind: "accepted", by: "user-1", at: AT },
+          },
+        ]),
+        [],
+        NOW,
+      ),
+    );
+    expect(out).not.toContain("waiting for a decision");
+    expect(out).toContain("discarded at the door: 1");
+    expect(out).toContain(`nightshift/alpha  head ddddddd  by user-1 at ${AT}: wrong approach`);
+    expect(out).not.toContain("nightshift/beta");
+  });
+
+  it("prints no door section for an empty or absent door", () => {
+    for (const out of [
+      text(describeLine(door([]), [], NOW)),
+      text(describeLine(view(), [], NOW)),
+    ]) {
+      expect(out).not.toContain("door");
+      expect(out).not.toContain("discarded");
+    }
+  });
+});
+
+describe("nightshift line accept and discard", () => {
+  const door = (path: string, response: object) => ({
+    path: `/projects/${PROJECT}/line/${path}`,
+    response: { status: 200, body: JSON.stringify(response) },
+  });
+  const contract = makeProgramContract(createFixtures(), {
+    programId: ALPHA,
+    repository: {
+      ...makeProgramContract(createFixtures()).repository,
+      programBranch: "program/alpha",
+    },
+  } as never);
+  const prepare = async () => {
+    const plane = createFakeControlPlane({
+      apiEndpoint: TEST_API,
+      authDomain: TEST_AUTH_DOMAIN,
+      claims: { sub: TEST_SUBJECT, email: TEST_EMAIL },
+      overrides: [
+        door("accept", {
+          program: ALPHA,
+          queued: { program: ALPHA, upTo: sha("a") },
+          run: "started",
+        }),
+        door("discard", {
+          program: ALPHA,
+          upTo: sha("a"),
+          discarded: { by: "user-1", at: AT, reason: "wrong approach" },
+        }),
+        {
+          path: `/projects/${PROJECT}/programs`,
+          response: { status: 200, body: JSON.stringify({ items: [contract] }) },
+        },
+      ],
+    });
+    const created = await createTestEnvironment({ fetch: plane.fetch });
+    live.push(created);
+    await signIn(created.environment);
+    await writeFile(
+      join(created.environment.cwd, NIGHTSHIFT_CONFIG_FILE),
+      JSON.stringify({
+        schemaVersion: 1,
+        projectId: PROJECT,
+        contextDocs: [],
+        verification: [{ id: "test", command: "npm test" }],
+        modelPolicy: { allowedProviders: ["anthropic"], allowedModels: [], forbiddenModels: [] },
+        delegationLimits: { maxDepth: 2, maxConcurrency: 2 },
+        costPolicy: {},
+        line: { branch: "main" },
+      }),
+    );
+    return { created, plane };
+  };
+
+  it("accepts by id and prints what was queued and the run", async () => {
+    const { created, plane } = await prepare();
+    expect(await runCli(created.environment, ["line", "accept", ALPHA])).toBe(0);
+    expect(plane.calls.at(-1)).toMatchObject({
+      method: "POST",
+      path: `/projects/${PROJECT}/line/accept`,
+      body: { program: ALPHA },
+    });
+    const out = created.out.join("\n");
+    expect(out).toContain(`queued ${ALPHA} up to aaaaaaa`);
+    expect(out).toContain("the line's run: started");
+  });
+
+  it("accepts by name", async () => {
+    const { created, plane } = await prepare();
+    expect(await runCli(created.environment, ["line", "accept", "alpha"])).toBe(0);
+    expect(plane.calls.at(-1)).toMatchObject({
+      path: `/projects/${PROJECT}/line/accept`,
+      body: { program: ALPHA },
+    });
+  });
+
+  it("refuses an unknown program", async () => {
+    const { created, plane } = await prepare();
+    expect(await runCli(created.environment, ["line", "accept", "nobody"])).toBe(1);
+    expect(await runCli(created.environment, ["line", "discard", "nobody", "--reason", "x"])).toBe(
+      1,
+    );
+    expect(created.err.join("\n")).toContain("is named nobody");
+    expect(plane.calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
+  it("discards by name with a reason and prints who, when and why", async () => {
+    const { created, plane } = await prepare();
+    expect(
+      await runCli(created.environment, [
+        "line",
+        "discard",
+        "program/alpha",
+        "--reason",
+        "wrong approach",
+      ]),
+    ).toBe(0);
+    expect(plane.calls.at(-1)).toMatchObject({
+      path: `/projects/${PROJECT}/line/discard`,
+      body: { program: ALPHA, reason: "wrong approach" },
+    });
+    const out = created.out.join("\n");
+    expect(out).toContain(`by user-1 at ${AT}, because wrong approach`);
+    expect(out).toContain("branch is untouched");
+    expect(out).toContain("accepted later");
+  });
+
+  it("discards by id", async () => {
+    const { created, plane } = await prepare();
+    expect(await runCli(created.environment, ["line", "discard", ALPHA, "--reason", "no"])).toBe(0);
+    expect(plane.calls.at(-1)?.body).toEqual({ program: ALPHA, reason: "no" });
+  });
+
+  it("refuses discard without --reason, and a program-less accept, with usage", async () => {
+    const { created, plane } = await prepare();
+    expect(await runCli(created.environment, ["line", "discard", ALPHA])).toBe(2);
+    expect(await runCli(created.environment, ["line", "accept"])).toBe(2);
+    expect(plane.calls).toEqual([]);
   });
 });
