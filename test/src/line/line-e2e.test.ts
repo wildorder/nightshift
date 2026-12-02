@@ -125,6 +125,8 @@ const useLine = (branch: string): void => {
 };
 /** The branch the line under test promotes to, when it names one. */
 let PROMOTE_TO: string | undefined;
+/** The programs whose contract holds at the line's door (`lineEntry: "hold"`). */
+let HOLDING: ReadonlySet<"a" | "b"> = new Set();
 const REPOSITORY = "https://github.com/wildorder/fixture";
 const GITHUB_TOKEN = "gh-read-token";
 const IDLE_SECONDS = 3;
@@ -327,6 +329,7 @@ const makePlane = async (origin: Origin): Promise<Plane> => {
     await stores.programContracts.put(
       makeProgramContract(f, {
         repository: { url: REPOSITORY, baseBranch: LINE, programBranch: branches[name] },
+        ...(HOLDING.has(name) ? { lineEntry: "hold" as const } : {}),
         line: {
           branch: LINE,
           ...(PROMOTE_TO === undefined ? {} : { promote: { to: PROMOTE_TO } }),
@@ -1279,6 +1282,91 @@ describe("the project line, end to end", () => {
     expect(origin.isAncestor(commits.base, head)).toBe(true);
     expect(record.push).toMatchObject({ head, status: "published", generation: 2 });
     expect((await plane.lineRun()).dispatch.status).toBe("stopped");
+  });
+});
+
+describe("programs that hold at the line's door", () => {
+  beforeAll(() => {
+    HOLDING = new Set(["a", "b"]);
+  });
+  afterAll(() => {
+    HOLDING = new Set();
+  });
+
+  /** A person's call of a line operation, through the real handler. */
+  const person = async (tail: string, body: unknown) => {
+    const userId = nextUserId(plane.programs.a);
+    await plane.stores.memberships.put(makeMembership(userId, plane.orgId));
+    return handleRequest(plane.deps, {
+      method: "POST",
+      path: `/projects/${plane.projectId}/line/${tail}`,
+      query: { branch: LINE },
+      body,
+      principal: { kind: "user", userId, activeOrg: plane.orgId },
+    });
+  };
+
+  it("keeps a publication at the door, composes an accepted program's head, flows its later publication, and never lets a discarded program reach the line", async () => {
+    const { commits } = origin;
+    await plane.land("a", commits.a1, commits.base);
+    await plane.land("b", commits.b1, commits.base);
+
+    // Both publications reach the door and not the queue: nothing is composed, no line run starts.
+    const doorRecord = await plane.lineRecord();
+    expect(doorRecord.queue).toEqual([]);
+    expect(doorRecord.compositions).toEqual([]);
+    expect(doorRecord.door?.map((entry) => entry.upTo).sort()).toEqual(
+      [commits.a1, commits.b1].sort(),
+    );
+    expect(await plane.lineRuns()).toEqual([]);
+    expect(origin.refOf(LINE_REF)).toBe(commits.base);
+
+    // The owner discards b, and accepts a.
+    const discarded = await person("discard", {
+      program: plane.programs.b.scope.programId,
+      reason: "not wanted",
+    });
+    expect(discarded.status, JSON.stringify(discarded.body)).toBe(200);
+    const accepted = await person("accept", { program: plane.programs.a.scope.programId });
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    expect((await plane.lineRecord()).queue.map((entry) => entry.upTo)).toEqual([commits.a1]);
+
+    const started = await plane.lineRun();
+    const first = await ownerFor(started);
+    expect(first.code).toBe(0);
+    const head = origin.refOf(LINE_REF) as string;
+    expect(head).not.toBe(commits.base);
+    expect(origin.isAncestor(commits.a1, head)).toBe(true);
+    expect(origin.show(head, "a.txt")).toBe("a");
+    expect(origin.isAncestor(commits.b1, head)).toBe(false);
+
+    // Accepted, a flows: its later publication is queued and composed with no further decision.
+    await plane.land("a", commits.a2, commits.a1);
+    expect((await plane.lineRecord()).queue.map((entry) => entry.upTo)).toEqual([commits.a2]);
+    const second = await ownerFor(await plane.latestLineRun());
+    expect(second.code).toBe(0);
+    const later = origin.refOf(LINE_REF) as string;
+    expect(origin.isAncestor(commits.a2, later)).toBe(true);
+    expect(origin.show(later, "a2.txt")).toBe("a2");
+
+    // Discarded, b's later publication is not queued, and nothing of b reaches the line.
+    await plane.land("b", commits.b2, commits.b1);
+    const record = await plane.lineRecord();
+    expect(record.queue).toEqual([]);
+    expect(record.batch).toBeUndefined();
+    expect(record.parked).toEqual([]);
+    expect(record.held).toEqual([]);
+    expect(
+      record.door?.find((entry) => entry.program === plane.programs.b.scope.programId)?.decision,
+    ).toMatchObject({ kind: "discarded", reason: "not wanted" });
+    expect(await plane.lineRuns()).toHaveLength(2);
+    expect(origin.refOf(LINE_REF)).toBe(later);
+    for (const sha of [commits.b1, commits.b2]) {
+      expect(origin.isAncestor(sha, later)).toBe(false);
+    }
+    expect(origin.show(later, "shared.txt")).not.toContain("from b");
+    // Its program branch stands as the publisher left it: at its last published head.
+    expect(origin.refOf("refs/heads/program/b")).toBe(commits.b2);
   });
 });
 
