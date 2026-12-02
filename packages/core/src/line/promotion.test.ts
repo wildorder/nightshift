@@ -9,6 +9,7 @@ import {
   type PromotionProgramFacts,
   promotionBody,
   promotionPrograms,
+  promotionReverts,
   promotionTitle,
 } from "./promotion.js";
 
@@ -33,6 +34,8 @@ const compare = (
 });
 
 const f = createFixtures();
+const JOB_X = `job_${"1".repeat(26)}` as never;
+const JOB_Y = `job_${"2".repeat(26)}` as never;
 const composition = (
   n: number,
   programs: number[],
@@ -366,5 +369,132 @@ describe("lineWaitingReasons", () => {
       },
     });
     expect(lineWaitingReasons(record)).toEqual([]);
+  });
+});
+
+describe("promotionBody: reverted programs", () => {
+  const entry = (
+    n: number,
+    program: number,
+    over: Partial<NonNullable<LineComposition["revert"]>> = {},
+  ): NonNullable<LineComposition["revert"]> => ({
+    revertId: `rv${n}`,
+    program: pid(program),
+    kind: "revert",
+    merges: [sha(1)],
+    by: "usr_alice",
+    requestedAt: AT,
+    reason: "it broke checkout",
+    ...over,
+  });
+  const revertComposition = (
+    n: number,
+    program: number,
+    over: Partial<NonNullable<LineComposition["revert"]>> = {},
+    comp: Partial<LineComposition> = {},
+  ): LineComposition => composition(n, [], { revert: entry(n, program, over), ...comp });
+  const door = (program: number, over: Record<string, unknown> = {}) => ({
+    program: pid(program),
+    upTo: sha(1000 + program),
+    since: AT,
+    why: "reverted" as const,
+    revert: {
+      compositionId: "c4",
+      parent: sha(3),
+      commit: sha(4),
+      merges: [sha(1)],
+      by: "usr_alice",
+      requestedAt: AT,
+      reason: "it broke checkout",
+      at: AT,
+      ...over,
+    },
+  });
+
+  it("drops the reverted program from the list and sections who, why and no repair", () => {
+    const record = line({
+      head: sha(4),
+      compositions: [composition(1, [1, 2]), revertComposition(4, 1)],
+    });
+    const text = body({ record, ahead: compare([commit(1), commit(4)]) });
+    const programs = text.slice(text.indexOf("## Programs"), text.indexOf("## Reverted"));
+    expect(programs).not.toContain(pid(1));
+    expect(programs).toContain(pid(2));
+    const section = text.slice(text.indexOf("## Reverted off the line"));
+    expect(section).toContain(pid(1));
+    expect(section).toContain("asked by usr_alice");
+    expect(section).toContain("it broke checkout");
+    expect(section).toContain("no repair was needed");
+    expect(section).toContain("never reached `main`");
+  });
+
+  it("says the pull request removes work already on the target, with the repair's decision", () => {
+    const record = line({
+      head: sha(4),
+      compositions: [
+        revertComposition(4, 1, {}, { repair: { runId: f.scope.runId, jobContractId: JOB_X } }),
+      ],
+    });
+    const text = body({
+      record,
+      ahead: compare([commit(4)]),
+      repairs: new Map([[JOB_X, { choice: "restore the helper", cause: "line_conflict" }]]),
+    });
+    const section = text.slice(text.indexOf("## Reverted off the line"));
+    expect(section).toContain("already on `main`; this pull request removes it from `main`");
+    expect(section).toContain("a repair was needed");
+    expect(section).toContain("decided: restore the helper");
+  });
+
+  it("stays complete from the door once the revert composition is evicted", () => {
+    const record = line({
+      head: sha(4),
+      compositions: [],
+      door: [door(1, { repair: { runId: f.scope.runId, jobContractId: JOB_Y } })],
+    });
+    const text = body({
+      record,
+      ahead: compare([commit(4, "Revert program x off the line")]),
+      repairs: new Map([[JOB_Y, { choice: "keep the shim" }]]),
+    });
+    const section = text.slice(text.indexOf("## Reverted off the line"));
+    expect(section).toContain("asked by usr_alice");
+    expect(section).toContain("it broke checkout");
+    expect(section).toContain("decided: keep the shim");
+    expect(section).toContain("removes it from `main`");
+  });
+
+  it("parses revert and return subjects, and lists a returned program again", () => {
+    const id = pid(7);
+    const record = line({ head: sha(6), compositions: [] });
+    const reverted = compare([
+      commit(4, `Merge program ${id} (a..b) into the line`),
+      commit(5, `Revert program ${id} off the line`),
+    ]);
+    expect(promotionPrograms(record, reverted)).toEqual([]);
+    expect(promotionReverts(record, reverted).map((r) => r.program)).toEqual([id]);
+    const text = body({ record, ahead: reverted, programs: facts([7]) });
+    expect(text).toContain("no longer recorded");
+    const returned = compare([
+      commit(4, `Merge program ${id} (a..b) into the line`),
+      commit(5, `Revert program ${id} off the line`),
+      commit(6, `Return program ${id} to the line`),
+    ]);
+    expect(promotionPrograms(record, returned)).toEqual([id]);
+    expect(promotionReverts(record, returned)).toEqual([]);
+    expect(body({ record, ahead: returned, programs: facts([7]) })).not.toContain(
+      "## Reverted off the line",
+    );
+  });
+
+  it("does not section a door entry whose revert was returned", () => {
+    const record = line({
+      head: sha(5),
+      compositions: [composition(1, [1])],
+      door: [door(1, { returned: AT })],
+    });
+    const text = body({ record, ahead: compare([commit(1)]) });
+    expect(text).not.toContain("## Reverted off the line");
+    expect(promotionPrograms(record, compare([commit(1)]))).toEqual([pid(1)]);
   });
 });

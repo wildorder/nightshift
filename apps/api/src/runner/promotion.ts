@@ -27,6 +27,7 @@ import {
   type PromotionRepairFacts,
   promotionBody,
   promotionPrograms,
+  promotionReverts,
   promotionTitle,
   repositoryNameOf,
 } from "@nightshift/core";
@@ -105,9 +106,20 @@ const repairFacts = async (
   aheadShas: ReadonlySet<string>,
 ): Promise<Map<string, PromotionRepairFacts>> => {
   const facts = new Map<string, PromotionRepairFacts>();
-  for (const composition of record.compositions) {
-    const { repair } = composition;
-    if (repair === undefined || !aheadShas.has(composition.commit)) continue;
+  const refs = [
+    ...record.compositions.flatMap((composition) =>
+      composition.repair !== undefined && aheadShas.has(composition.commit)
+        ? [composition.repair]
+        : [],
+    ),
+    // A revert's repair outlives its composition: the door entry keeps the ref.
+    ...(record.door ?? []).flatMap((entry) =>
+      entry.revert?.repair !== undefined && entry.revert.returned === undefined
+        ? [entry.revert.repair]
+        : [],
+    ),
+  ];
+  for (const repair of refs) {
     if (facts.has(repair.jobContractId)) continue;
     try {
       const scope = {
@@ -297,7 +309,10 @@ const maintain = async (
           base: to,
         });
       }
-      const programs = await programFacts(deps, projectId, promotionPrograms(record, ahead));
+      const programs = await programFacts(deps, projectId, [
+        ...promotionPrograms(record, ahead),
+        ...promotionReverts(record, ahead).map((revert) => revert.program),
+      ]);
       const words = {
         title: promotionTitle(record, to),
         body: promotionBody({
