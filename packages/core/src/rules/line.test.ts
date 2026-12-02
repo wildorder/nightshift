@@ -1032,6 +1032,53 @@ describe("requeueParked (P25, D-P25-05)", () => {
     expect(isRequeued(change.record, "b1-p0")).toBe(false);
   });
 
+  it("requeues a parked revert whose parked history entry was evicted, by program and for all", () => {
+    const stranded = (): LineRecord => {
+      const base = makeLineRecord(f, {
+        parked: [
+          {
+            compositionId: "b1-p1",
+            ranges: [{ program: P2, upTo: B }],
+            reason: "x",
+            parkedAt: AT,
+          },
+        ],
+        reverts: [
+          {
+            revertId: "rev-gone",
+            program: P1,
+            kind: "revert",
+            by: "ada",
+            requestedAt: AT,
+            reason: "bad",
+            upTo: A,
+            status: "parked",
+            repairs: 3,
+            lastWords: "stuck",
+            parked: { at: AT, reason: "3 repairs were spent" },
+          },
+        ],
+      });
+      return base;
+    };
+    const byProgram = requeueParked(stranded(), { program: P1 }, "user-1", LATER);
+    if (!byProgram.ok) throw new Error(byProgram.detail);
+    const request = byProgram.record.reverts?.[0];
+    expect(request?.status).toBe("queued");
+    expect(request?.repairs).toBeUndefined();
+    expect(request?.lastWords).toBeUndefined();
+    expect(request?.parked).toBeUndefined();
+    expect(isRequeued(byProgram.record, "b1-p1")).toBe(false);
+    const all = requeueParked(stranded(), {}, "user-1", LATER);
+    if (!all.ok) throw new Error(all.detail);
+    expect(all.record.reverts?.[0]?.status).toBe("queued");
+    expect(isRequeued(all.record, "b1-p1")).toBe(true);
+    expect(requeueParked(byProgram.record, { program: P1 }, "user-1", LATER)).toMatchObject({
+      ok: false,
+      reason: "nothing_parked",
+    });
+  });
+
   it("does not queue a range twice, and refuses when nothing is left to send back", () => {
     const already = { ...parked(), queue: [{ program: P1, upTo: A, enqueuedAt: AT }] };
     const change = requeueParked(already, {}, "user-1", LATER);
@@ -1282,20 +1329,14 @@ describe("reverting a program off the line (S-02)", () => {
       );
     });
 
-    it("accepts a pre-landed record with its compositions evicted on evidence, and refuses without", () => {
-      const bare = empty();
+    it("refuses a program with no landed entry and no pushed composition, and keeps the queue", () => {
       const input = { program: P1, by: "ada", reason: "x", revertId: "r" };
-      expect(requestRevert(bare, input, T1)).toMatchObject({
+      expect(requestRevert(empty(), input, T1)).toMatchObject({
         ok: false,
         reason: "nothing_on_line",
+        detail: expect.stringContaining("no landed work"),
       });
-      const accepted = requestRevert(bare, { ...input, evidence: { upTo: B } }, T1);
-      expect(ok(accepted).reverts?.[0]?.upTo).toBe(B);
-    });
-
-    it("refuses evidence for a head that is only queued, and keeps the queue", () => {
       const queued = appendQueueEntry(empty(), { program: P1, upTo: B }, AT);
-      const input = { program: P1, by: "ada", reason: "x", revertId: "r", evidence: { upTo: B } };
       expect(requestRevert(queued, input, T1)).toMatchObject({
         ok: false,
         reason: "nothing_on_line",
@@ -1303,52 +1344,35 @@ describe("reverting a program off the line (S-02)", () => {
       expect(queued.queue).toHaveLength(1);
     });
 
-    it("refuses evidence while a parked entry of the program is not requeued", () => {
-      const parked = {
-        ...empty(),
-        parked: [
-          { compositionId: "p-1", ranges: [{ program: P1, upTo: B }], parkedAt: AT, reason: "x" },
+    it("refuses a program whose only composition's push was refused, and leaves the record as it was", () => {
+      const refused = makeLineRecord(f, {
+        compositions: [
+          {
+            compositionId: "c1",
+            commit: C,
+            parent: A,
+            ranges: [{ program: P1, upTo: B }],
+            verification: makeLineVerification(f),
+            composedAt: AT,
+          },
         ],
-      } as unknown as LineRecord;
-      const input = { program: P1, by: "ada", reason: "x", revertId: "r", evidence: { upTo: B } };
-      expect(requestRevert(parked, input, T1).ok).toBe(false);
+      });
+      const before = JSON.stringify(refused);
+      expect(
+        requestRevert(refused, { program: P1, by: "ada", reason: "x", revertId: "r" }, T1),
+      ).toMatchObject({ ok: false, reason: "nothing_on_line" });
+      expect(JSON.stringify(refused)).toBe(before);
     });
 
-    it("does not let evidence override a door that says the program is off", () => {
-      const evidence = { upTo: B };
-      const input = { program: P1, by: "ada", reason: "x", revertId: "r", evidence };
-      const held = putAtDoor(empty(), { program: P1, upTo: B }, "held", AT);
-      expect(requestRevert(held, input, T1)).toMatchObject({
-        ok: false,
-        reason: "nothing_on_line",
-      });
-      const accepted = ok(acceptAtDoor(held, P1, "ada", T1));
-      // Queued still, so not yet on the line; once nothing of it is pending, the evidence stands.
-      expect(requestRevert(accepted, input, T2).ok).toBe(false);
-      expect(requestRevert({ ...accepted, queue: [] }, input, T2).ok).toBe(true);
-      const reverted = {
-        ...putAtDoor(empty(), { program: P1, upTo: B }, "reverted", AT),
-      };
-      const withRevert = {
-        ...reverted,
-        door: reverted.door?.map((e) => ({
-          ...e,
-          revert: {
-            compositionId: "c",
-            parent: A,
-            commit: B,
-            merges: [A],
-            by: "ada",
-            requestedAt: AT,
-            reason: "x",
-            at: AT,
-          },
-        })),
-      } as LineRecord;
-      expect(requestRevert(withRevert, input, T1)).toMatchObject({
-        ok: false,
-        reason: "nothing_on_line",
-      });
+    it("accepts a program in landed whose compositions were evicted", () => {
+      const next = ok(
+        requestRevert(
+          landedRecord({ compositions: [] }),
+          { program: P1, by: "ada", reason: "x", revertId: "r" },
+          T1,
+        ),
+      );
+      expect(next.reverts?.[0]?.upTo).toBe(A);
     });
 
     it("refuses a second request while one exists, of either kind", () => {

@@ -417,7 +417,13 @@ export const requeueParked = (
         entry.ranges.some((range) => range.program === pick.program) ||
         entry.revert?.program === pick.program),
   );
-  if (open.length === 0) {
+  const strandedReverts = (record.reverts ?? []).filter(
+    (request) =>
+      request.status === "parked" &&
+      (pick.program === undefined || request.program === pick.program) &&
+      !open.some((entry) => entry.revert?.revertId === request.revertId),
+  );
+  if (open.length === 0 && strandedReverts.length === 0) {
     return refuse({
       reason: "nothing_parked",
       detail:
@@ -435,7 +441,10 @@ export const requeueParked = (
     }
   }
   // A parked revert or return goes back to queued with a fresh budget.
-  const revertIds = new Set(open.flatMap((entry) => (entry.revert ? [entry.revert.revertId] : [])));
+  const revertIds = new Set([
+    ...open.flatMap((entry) => (entry.revert ? [entry.revert.revertId] : [])),
+    ...strandedReverts.map((request) => request.revertId),
+  ]);
   const reverts = (record.reverts ?? []).map((request) => {
     if (!revertIds.has(request.revertId) || request.status !== "parked") return request;
     const { repairs: _repairs, lastWords: _words, parked: _parked, ...rest } = request;
@@ -942,10 +951,8 @@ export const recordRevertAttempt = (
 /**
  * A person asks to take a program's work off the line. The program is on the
  * line when `landed` names it; or a kept pushed composition names it (in its
- * ranges, or as a return) with no newer kept revert of it; or, for work from
- * before `landed` existed whose compositions were evicted, the caller's
- * `evidence` (its newest published head) stands, unless the door says the
- * program is off (a revert not returned, or held and never accepted).
+ * ranges, or as a return) with no newer kept revert of it. Nothing else proves
+ * landing: a queued or published head does not.
  * Its queue entries are taken into the request, which is queued as a batch of
  * its own.
  */
@@ -956,7 +963,6 @@ export const requestRevert = (
     readonly by: string;
     readonly reason: string;
     readonly revertId: string;
-    readonly evidence?: { readonly upTo: CommitSha } | undefined;
   },
   at: string,
 ): LineChange => {
@@ -981,42 +987,11 @@ export const requestRevert = (
       const range = composition.ranges.filter((r) => r.program === program).at(-1);
       return range === undefined ? says : { on: true, upTo: range.upTo };
     }, undefined);
-  const door = doorEntryOf(record, program);
-  const doorOff =
-    door !== undefined &&
-    ((door.revert !== undefined && door.revert.returned === undefined) ||
-      (door.why === "held" && door.decision?.kind !== "accepted"));
-  // Evidence proves the program is on the line only when its head is pending nowhere.
-  const pendingPush = record.push?.status === "pending" ? record.push : undefined;
-  const pendingAnywhere =
-    [...record.queue, ...(record.batch?.entries ?? []), ...record.held].some(
-      (entry) => entry.program === program,
-    ) ||
-    record.parked.some(
-      (entry) =>
-        !isRequeued(record, entry.compositionId) &&
-        (entry.ranges.some((range) => range.program === program) ||
-          entry.revert?.program === program),
-    ) ||
-    (door !== undefined && (door.decision === undefined || door.decision.kind === "discarded")) ||
-    (pendingPush !== undefined &&
-      record.compositions.some(
-        (composition) =>
-          composition.commit === pendingPush.head &&
-          (composition.ranges.some((range) => range.program === program) ||
-            composition.revert?.program === program),
-      ));
-  const evidenced =
-    landed === undefined &&
-    keptSays === undefined &&
-    input.evidence !== undefined &&
-    !doorOff &&
-    !pendingAnywhere;
-  const on = landed !== undefined || keptSays?.on === true || evidenced;
+  const on = landed !== undefined || keptSays?.on === true;
   if (!on) {
     return refuse({
       reason: "nothing_on_line",
-      detail: `program ${program} has no work on the line to take off`,
+      detail: `the line record shows no landed work of program ${program} to take off`,
     });
   }
   // The newest published head known: the queue and the work in flight, else what landed.
@@ -1027,7 +1002,7 @@ export const requestRevert = (
     (best, entry) => (best === undefined || entry.enqueuedAt >= best.enqueuedAt ? entry : best),
     undefined,
   );
-  const upTo = newestQueued?.upTo ?? landed?.upTo ?? keptSays?.upTo ?? input.evidence?.upTo;
+  const upTo = newestQueued?.upTo ?? landed?.upTo ?? keptSays?.upTo;
   if (upTo === undefined) {
     return refuse({
       reason: "nothing_on_line",

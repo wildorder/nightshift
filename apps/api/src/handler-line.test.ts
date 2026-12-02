@@ -1276,6 +1276,62 @@ describe("sending parked ranges back to the queue (P25, D-P25-05)", () => {
     expect(code(again)).toBe("nothing_parked");
   });
 
+  it("requeues a parked revert whose parked history entry was evicted, and starts the line's run", async () => {
+    const w = await setup();
+    await seedLineRecords(w, {
+      extra: {
+        reverts: [
+          {
+            revertId: "rev-gone",
+            program: w.f.scope.programId,
+            kind: "revert",
+            by: "ada",
+            requestedAt: NOW,
+            reason: "bad",
+            upTo: SHA,
+            status: "parked",
+            repairs: 3,
+            lastWords: "stuck",
+            parked: { at: NOW, reason: "3 repairs were spent" },
+          },
+        ],
+      },
+    });
+    const repository = "wildorder/repo";
+    await w.stores.programContracts.put(
+      makeProgramContract(w.f, {
+        programId: lineProgramId(w.f.scope.projectId, BRANCH),
+        kind: "line",
+        repository: {
+          url: `https://github.com/${repository}`,
+          baseBranch: "main",
+          programBranch: BRANCH,
+        },
+      }),
+    );
+    await w.stores.orgConfigs.put({
+      ...defaultOrgConfig(w.orgId, NOW),
+      version: 1,
+      installations: [
+        { installationId: 1, account: "x", repositories: [repository], recordedAt: NOW },
+      ],
+    });
+    (w.deps as { github?: unknown }).github = {
+      branchHead: async () => SHA,
+      defaultBranch: async () => "main",
+      readToken: async () => ({ token: "t", expiresAt: NOW }),
+    } satisfies Partial<GitHubAppClient>;
+    const response = await call(w, "POST", lineUrl(w, BRANCH, "/requeue"), {
+      program: w.f.scope.programId,
+    });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect((response.body as { run: string }).run).toBe("started");
+    const record = await w.stores.lines.get(w.f.scope.projectId, BRANCH);
+    expect(record?.reverts?.[0]).toMatchObject({ revertId: "rev-gone", status: "queued" });
+    expect(record?.reverts?.[0]?.parked).toBeUndefined();
+    expect(record?.reverts?.[0]?.repairs).toBeUndefined();
+  });
+
   it("queues only the named program's ranges", async () => {
     const w = await setup();
     const other = w.f.ids.next("prog") as ProgramId;
@@ -1655,7 +1711,7 @@ describe("reverting a program off the line (S-02)", () => {
     expect(record?.reverts).toHaveLength(1);
   });
 
-  it("is accepted on the dispatch's publication evidence when the compositions were evicted", async () => {
+  it("is refused on the dispatch's publication head alone, with no landed entry or pushed composition", async () => {
     const w = await setup();
     await seedLineRecords(w);
     const runId = w.f.ids.next("run");
@@ -1669,9 +1725,10 @@ describe("reverting a program off the line (S-02)", () => {
     );
     await w.stores.runs.put(makeRun(w.f, { runId, status: "succeeded" }));
     const response = await call(w, "POST", revertUrl(w), body(w));
-    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.status).toBe(409);
+    expect(JSON.stringify(response.body)).toContain("no landed work");
     const record = await w.stores.lines.get(w.f.scope.projectId, BRANCH);
-    expect(record?.reverts?.[0]).toMatchObject({ upTo: SHA_B, status: "queued" });
+    expect(record?.reverts).toBeUndefined();
   });
 
   it("refuses a program whose published head is still queued, and keeps the queue", async () => {

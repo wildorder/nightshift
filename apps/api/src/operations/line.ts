@@ -11,7 +11,6 @@
  */
 import { createHash } from "node:crypto";
 import {
-  type CommitSha,
   calendarMonthOf,
   EventSchema,
   type EventType,
@@ -726,27 +725,6 @@ export const postLineRequeue: Handler = async (context) => {
   return { status: 200, body: response };
 };
 
-/**
- * The newest head the program's runs published to the line's queue, from their
- * dispatches: the evidence that stands for work from before `landed` existed.
- */
-const publishedHeadOf = async (
-  deps: ApiDeps,
-  projectId: ProjectId,
-  programId: ProgramId,
-): Promise<CommitSha | undefined> => {
-  const runs = await readAll((cursor) =>
-    deps.stores.runs.listByProgram({ projectId, programId }, pageAt(cursor)),
-  );
-  const newest = [...runs].sort((a, b) => (a.runId < b.runId ? 1 : -1));
-  for (const run of newest) {
-    const dispatch = await deps.stores.dispatches.get({ projectId, programId, runId: run.runId });
-    const head = dispatch?.publication.lineQueuedUpTo;
-    if (head !== undefined) return head;
-  }
-  return undefined;
-};
-
 /** A person's decision at the door: the program must be one of the target project's. */
 const doorDecision = async (
   { deps, principal }: Pick<RouteContext, "deps" | "principal">,
@@ -829,7 +807,6 @@ export const postLineRevert: Handler = async (context) => {
   const target = targetOf(params);
   const body = parseBody(LineRevertBodySchema, request.body);
   const { contract, userId } = await doorDecision(context, target, body.program, "revert");
-  const evidence = await publishedHeadOf(deps, target.projectId, body.program);
   const at = nowIso(deps.clock);
   const ids = deps.ids ?? createUlidIdGenerator(deps.clock);
   const revertId = ids.next("comp");
@@ -841,7 +818,6 @@ export const postLineRevert: Handler = async (context) => {
         by: userId,
         reason: body.reason,
         revertId,
-        ...(evidence === undefined ? {} : { evidence: { upTo: evidence } }),
       },
       at,
     ),

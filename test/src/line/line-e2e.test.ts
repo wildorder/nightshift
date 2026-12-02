@@ -2105,12 +2105,31 @@ describe("a program reverted off the line", () => {
     const nothing = await asPerson("POST", "/revert", { program: idOf("b"), reason: "why not" });
     expect(nothing.status).toBeGreaterThanOrEqual(400);
     expect(nothing.status).toBeLessThan(500);
-    expect(JSON.stringify(nothing.body)).toContain("no work on the line");
+    expect(JSON.stringify(nothing.body)).toContain("no landed work");
 
     const after = await plane.lineRecord();
     expect(after.reverts ?? []).toEqual([]);
     expect(after.updatedAt).toBe(before.updatedAt);
     expect(origin.refOf(LINE_REF)).toBe(before.push?.head);
+  });
+
+  it("refuses a program whose dispatch queued a head but which has no landed entry or pushed composition", async () => {
+    const { commits } = origin;
+    await plane.land("b", commits.b1, commits.base);
+    // Nothing of b is left in the line record, as after a parked entry's eviction.
+    await plane.stores.lines.update(plane.projectId, LINE, (current) =>
+      current === undefined
+        ? undefined
+        : { ...current, queue: current.queue.filter((e) => e.program !== idOf("b")) },
+    );
+    const dispatch = await plane.stores.dispatches.get(plane.programs.b.scope);
+    expect(dispatch?.publication.lineQueuedUpTo).toBe(commits.b1);
+    const before = await plane.lineRecord();
+    const refused = await asPerson("POST", "/revert", { program: idOf("b"), reason: "why not" });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(refused.status).toBeLessThan(500);
+    expect(JSON.stringify(refused.body)).toContain("no landed work");
+    expect((await plane.lineRecord()).reverts ?? []).toEqual(before.reverts ?? []);
   });
 });
 
