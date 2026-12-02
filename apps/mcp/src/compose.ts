@@ -186,6 +186,13 @@ export const createLineRunnerPlane: LinePlaneFactory = (endpoint, tokens, target
         body: { generation, ...body },
       });
     },
+    revertAttempt: async (body) => {
+      await send(transport, {
+        method: "POST",
+        path: routes.lineRevertAttempt(projectId, branch),
+        body: { generation, ...body },
+      });
+    },
     heartbeat: async (body) =>
       HeartbeatResponseSchema.parse(
         await send(transport, {

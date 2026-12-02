@@ -11,6 +11,7 @@ import type {
   JobContract,
   LineAttemptBody,
   LineBatch,
+  LineRevertAttemptBody,
   LineSettleBody,
   LineView,
   ProgramContract,
@@ -65,6 +66,8 @@ export interface LineRunnerPlane {
   settle(body: LineSettleBody): Promise<void>;
   /** Writes a consumed repair attempt (and the last failure's words) to the range's held entry. */
   attempt(body: Omit<LineAttemptBody, "generation">): Promise<void>;
+  /** Writes a consumed repair attempt (and the last failure's words) to the revert or return the owner holds. */
+  revertAttempt(body: Omit<LineRevertAttemptBody, "generation">): Promise<void>;
   /** The run's dispatch heartbeat. */
   heartbeat(body: HeartbeatBody): Promise<HeartbeatResponse>;
   /** A presigned PUT for one bundle; `key` is what the push names. */

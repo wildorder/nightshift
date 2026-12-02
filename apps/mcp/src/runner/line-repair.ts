@@ -70,30 +70,64 @@ const gatesOf = (request: LineRepairRequest): string[] => {
   return unique.length > 0 ? unique : ["line"];
 };
 
+const mergesText = (merges: readonly string[]): string =>
+  merges.length === 0 ? "none" : merges.map(short).join(", ");
+
+/** What the revert or return does to the line, in words. */
+const revertText = (revert: NonNullable<LineRepairRequest["revert"]>): string =>
+  revert.kind === "revert"
+    ? `reverting program ${revert.program} (taking its merges ${mergesText(revert.merges)} out of the line)`
+    : `returning program ${revert.program} (putting its merges ${mergesText(revert.merges)} back on the line)`;
+
 /** What the repair is asked to do, in words (the job's objective before the repair paragraph). */
 export const lineRepairBrief = (request: LineRepairRequest): string => {
+  const { revert } = request;
   const lines = [
     `Repair the project line (attempt ${request.attempt} of ${ATTEMPTS}).`,
     "",
     `Line head: ${request.lineHead}`,
-    `Range being composed: ${rangeText(request.range)}`,
+    revert === undefined
+      ? `Range being composed: ${rangeText(request.range)}`
+      : `Being composed: ${revertText(revert)}`,
     `Base commit (your starting point): ${request.base}`,
     `Ranges held behind it: ${rangesText(request.held)}`,
     `Landed on the line since this lineage's first failure: ${rangesText(request.landedSince)}`,
     "",
   ];
-  if (request.cause === "line_conflict") {
+  if (revert !== undefined) {
+    const out = revert.kind === "revert";
     lines.push(
-      "The base commit is the range merged onto the line with conflict markers committed in the " +
-        "named paths. Resolve each conflict keeping both sides' intent, and leave no conflict " +
-        "markers (<<<<<<<, =======, >>>>>>>) in any file.",
-      `Conflicting paths:\n${request.paths.map((path) => `  ${path}`).join("\n")}`,
+      `The base is the line with program ${revert.program}'s merges ${out ? "taken out" : "put back"} ` +
+        `(${mergesText(revert.merges)}). Make the line stand ${out ? "without" : "with"} ` +
+        `program ${revert.program}'s work, keeping the intent of the work that came after it.`,
+      request.cause === "line_conflict"
+        ? "The base has conflict markers committed in the named paths; leave none in any file " +
+            "(<<<<<<<, =======, >>>>>>>)."
+        : "The base fails the checks below; make them pass without weakening a gate.",
     );
+  }
+  if (request.cause === "line_conflict") {
+    if (revert === undefined) {
+      lines.push(
+        "The base commit is the range merged onto the line with conflict markers committed in the " +
+          "named paths. Resolve each conflict keeping both sides' intent, and leave no conflict " +
+          "markers (<<<<<<<, =======, >>>>>>>) in any file.",
+      );
+    } else {
+      lines.push(
+        "The base commit has conflict markers committed in the named paths. Resolve each " +
+          "conflict, and leave no conflict markers (<<<<<<<, =======, >>>>>>>) in any file.",
+      );
+    }
+    lines.push(`Conflicting paths:\n${request.paths.map((path) => `  ${path}`).join("\n")}`);
   } else {
     lines.push(
-      "The base is the red composition: the range composed onto the line, which fails the " +
-        "checks below. Make it green without weakening a gate.",
-      `Paths the range changed:\n${request.paths.map((path) => `  ${path}`).join("\n")}`,
+      revert === undefined
+        ? "The base is the red composition: the range composed onto the line, which fails the " +
+            "checks below. Make it green without weakening a gate."
+        : "The base is the red composition, which fails the checks below. Make it green " +
+            "without weakening a gate.",
+      `Paths the ${revert === undefined ? "range" : "composition"} changed:\n${request.paths.map((path) => `  ${path}`).join("\n")}`,
       "Failing checks:",
     );
     for (const check of failingChecks(request.checks)) {
@@ -115,14 +149,26 @@ export const lineRepairBrief = (request: LineRepairRequest): string => {
   return lines.join("\n");
 };
 
-const decisionOf = (request: LineRepairRequest, gates: readonly string[]): DecisionInput => ({
+/** The decision a repair records before it is delegated. */
+export const decisionOf = (
+  request: LineRepairRequest,
+  gates: readonly string[],
+): DecisionInput => ({
   context:
-    request.cause === "line_conflict"
-      ? `Range ${rangeText(request.range)} conflicted with line head ${short(request.lineHead)} in ${gates.join(", ")}.`
-      : `Range ${rangeText(request.range)} composed onto line head ${short(request.lineHead)} is red: ${gates.join(", ")} failed.`,
+    request.revert !== undefined
+      ? `The ${request.revert.kind} of program ${request.revert.program} (merges ${mergesText(request.revert.merges)}) on line head ${short(request.lineHead)} ` +
+        (request.cause === "line_conflict"
+          ? `conflicted in ${gates.join(", ")}.`
+          : `is red: ${gates.join(", ")} failed.`)
+      : request.cause === "line_conflict"
+        ? `Range ${rangeText(request.range)} conflicted with line head ${short(request.lineHead)} in ${gates.join(", ")}.`
+        : `Range ${rangeText(request.range)} composed onto line head ${short(request.lineHead)} is red: ${gates.join(", ")} failed.`,
   alternatives: [
     {
-      summary: "Park the range without a repair",
+      summary:
+        request.revert === undefined
+          ? "Park the range without a repair"
+          : `Leave the ${request.revert.kind} of program ${request.revert.program} unrepaired`,
       rejectedBecause: `the lineage has repairs left (attempt ${request.attempt} of ${ATTEMPTS})`,
     },
   ],
@@ -223,9 +269,13 @@ export const createLineRepair = (
       jobContractId: ids.next("job"),
       objective: repairObjective(brief, repair, decision),
       acceptance: [
-        request.cause === "line_conflict"
-          ? "no conflict markers remain and both sides' intent is kept"
-          : "every failing check passes without weakening a gate",
+        request.revert !== undefined
+          ? request.revert.kind === "revert"
+            ? `the line stands without program ${request.revert.program}'s work and keeps later work's intent`
+            : `the line stands with program ${request.revert.program}'s work and keeps later work's intent`
+          : request.cause === "line_conflict"
+            ? "no conflict markers remain and both sides' intent is kept"
+            : "every failing check passes without weakening a gate",
         "the line's gates pass on the result",
       ],
       dependencies: [],

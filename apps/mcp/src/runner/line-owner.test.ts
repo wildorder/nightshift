@@ -9,6 +9,7 @@ import {
   type HeartbeatBody,
   type HeartbeatResponse,
   type LineRecord,
+  type LineRevertAttemptBody,
   type LineSettleBody,
   NIGHTSHIFT_CONFIG_FILE,
   type ProgramId,
@@ -26,6 +27,8 @@ import {
   makeRootNode,
   makeRun,
   recordAttempt,
+  recordRevertAttempt,
+  requestRevert,
   requireEffectivePolicy,
   resolvePush,
   settleBatch,
@@ -212,6 +215,7 @@ interface FakePlane extends LineRunnerPlane {
   readonly heartbeats: { body: HeartbeatBody; at: number }[];
   readonly settles: { body: LineSettleBody; at: number }[];
   readonly uploads: Map<string, string>;
+  readonly revertAttempts: Omit<LineRevertAttemptBody, "generation">[];
   reads: number;
   /** Queues a range for the line. */
   enqueue(program: ProgramId, upTo: CommitSha): void;
@@ -293,6 +297,7 @@ const makePlane = (
     heartbeats: [],
     settles: [],
     uploads: new Map(),
+    revertAttempts: [],
     reads: 0,
     enqueue(program, upTo) {
       plane.record = appendQueueEntry(plane.record, { program, upTo }, iso());
@@ -334,6 +339,11 @@ const makePlane = (
     attempt: async (body) => {
       plane.events.push(`attempt:${body.repairs}`);
       apply(recordAttempt(plane.record, body, GENERATION, iso()));
+    },
+    revertAttempt: async (body) => {
+      plane.events.push(`revertAttempt:${body.repairs}`);
+      plane.revertAttempts.push(body);
+      apply(recordRevertAttempt(plane.record, body, GENERATION, iso()));
     },
     settle: async (body) => {
       plane.events.push(`settle:${body.batchId}`);
@@ -695,6 +705,38 @@ describe("composing and publishing", () => {
     expect(plane.record.push?.status).toBe("published");
     expect(plane.record.compositions[0]?.pushed).toBeDefined();
     expect(lastBeat(plane)?.body.report).toBe("stopped");
+  });
+
+  it("takes a queued revert off the line as a batch of its own, settling a revert composition with no ranges", async () => {
+    const machine = lineMachine();
+    const plane = makePlane(world, machine);
+    plane.enqueue(world.programs.a, world.head(world.branches.a));
+    plane.enqueue(world.programs.b, world.head(world.branches.b));
+    expect(await own(machine, plane)).toBe(0);
+    const requested = requestRevert(
+      plane.record,
+      { program: world.programs.a, by: "someone", reason: "it broke", revertId: "rev_1" },
+      new Date(machine.now()).toISOString(),
+    );
+    if (!requested.ok) throw new Error(requested.detail ?? "revert refused");
+    plane.record = requested.record;
+    plane.settles.length = 0;
+
+    expect(await own(lineMachine(), plane)).toBe(0);
+
+    const settle = plane.settles[0]?.body;
+    expect(settle?.composition?.ranges).toEqual([]);
+    expect(settle?.composition?.revert).toMatchObject({
+      revertId: "rev_1",
+      program: world.programs.a,
+      kind: "revert",
+    });
+    const after = world.head(LINE);
+    expect(after).toBe(settle?.composition?.commit);
+    expect(() => git(world.origin, "show", `${after}:a.txt`)).toThrow();
+    expect(git(world.origin, "show", `${after}:b.txt`)).toBe("b");
+    expect(plane.record.batch).toBeUndefined();
+    expect((plane.record.reverts ?? []).filter((r) => r.status === "queued")).toEqual([]);
   });
 
   it("composes onto main's head when the line has no ref at the remote yet", async () => {
