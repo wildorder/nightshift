@@ -144,6 +144,16 @@ export const inheritFromConfig = (contract: unknown, config: NightshiftConfig): 
   ) {
     merged.repository = { ...repository, baseBranch: config.line.branch };
   }
+  // The project's default entry reaches the program as `lineEntry` (the stated one
+  // wins); the contract's own `line` never carries the choice.
+  if (config.line !== undefined) {
+    const { entry, ...line } = config.line;
+    // A line the contract states itself is left as stated, for `plan check` to judge.
+    if (stated.line === undefined) merged.line = line;
+    if (entry !== undefined && stated.lineEntry === undefined) {
+      merged.lineEntry = entry;
+    }
+  }
   return merged;
 };
 

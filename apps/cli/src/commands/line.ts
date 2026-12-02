@@ -6,7 +6,10 @@
  */
 import {
   type Dispatch,
+  LineAcceptResponseSchema,
   type LineComposition,
+  LineDiscardResponseSchema,
+  type LineDoorEntry,
   type LineParked,
   type LineRange,
   type LineRepairRef,
@@ -25,6 +28,13 @@ import { openSession } from "../session.js";
 
 export interface LineOptions {
   readonly repo?: string;
+}
+
+export interface LineDoorOptions extends LineOptions {
+  /** A program id, or a program's branch (`program/<name>` or `<name>`). */
+  readonly program: string;
+  /** Why the program is turned away: required to discard. */
+  readonly reason?: string;
 }
 
 export interface LineRequeueOptions extends LineOptions {
@@ -127,8 +137,54 @@ const describePromotion = (record: LineView["record"]): string[] => {
   return lines;
 };
 
+const describeAge = (since: string, now: number): string => {
+  const ms = now - Date.parse(since);
+  if (Number.isNaN(ms) || ms < 0) return "just now";
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+};
+
+/** The door's lines: programs waiting for a decision, then the discarded ones. Nothing for an empty or absent door. */
+const describeDoor = (
+  door: readonly LineDoorEntry[] | undefined,
+  names: ReadonlyMap<string, string>,
+  now: number,
+): string[] => {
+  const waiting = (door ?? []).filter((entry) => entry.decision === undefined);
+  const discarded = (door ?? []).filter((entry) => entry.decision?.kind === "discarded");
+  const lines: string[] = [];
+  if (waiting.length > 0) {
+    lines.push(`door: ${waiting.length} waiting for a decision`);
+    for (const entry of waiting) {
+      const branch = names.get(entry.program);
+      lines.push(
+        `  ${branch ?? `${entry.program} (branch unknown)`}  head ${short(entry.upTo)}  waiting ${describeAge(entry.since, now)} (since ${entry.since})  ${entry.why}`,
+      );
+    }
+    lines.push(
+      "  next: `nightshift line accept <program>` to let one onto the line, or `nightshift line discard <program> --reason <text>`",
+    );
+  }
+  if (discarded.length > 0) {
+    lines.push(`discarded at the door: ${discarded.length}`);
+    for (const entry of discarded) {
+      const { decision } = entry;
+      lines.push(
+        `  ${names.get(entry.program) ?? `${entry.program} (branch unknown)`}  head ${short(entry.upTo)}  by ${decision?.by} at ${decision?.at}: ${decision?.reason}`,
+      );
+    }
+  }
+  return lines;
+};
+
 /** The whole of `line status` for one view, a line per entry. */
-export const describeLine = (view: LineView, runs: readonly LineRunEntry[] = []): string[] => {
+export const describeLine = (
+  view: LineView,
+  runs: readonly LineRunEntry[] = [],
+  now: number = Date.now(),
+): string[] => {
   const { record, usage } = view;
   const names = new Map<string, string>(view.programs.map((p) => [p.program, p.branch]));
   const lines: string[] = [];
@@ -202,6 +258,8 @@ export const describeLine = (view: LineView, runs: readonly LineRunEntry[] = [])
     }
   }
 
+  lines.push(...describeDoor(record.door, names, now));
+
   return lines;
 };
 
@@ -251,7 +309,7 @@ export const lineStatus = async (
       }),
     });
   }
-  for (const text of describeLine(view, entries)) environment.out(text);
+  for (const text of describeLine(view, entries, environment.clock.now())) environment.out(text);
   return 0;
 };
 
@@ -333,3 +391,66 @@ export const lineRequeue = async (
   environment.out(`the line's run: ${answer.run}`);
   return 0;
 };
+
+/**
+ * `nightshift line accept <program>` and `line discard <program> --reason
+ * <text>` (S-01): a person's decision on a program waiting at the line's door.
+ */
+const lineDoorDecision = async (
+  environment: CliEnvironment,
+  options: LineDoorOptions,
+  decide: "accept" | "discard",
+): Promise<number> => {
+  const repoPath = resolveFrom(environment.cwd, options.repo ?? environment.cwd);
+  const config = await readConfig(repoPath);
+  if (config === undefined) {
+    environment.err(`no nightshift.config.json in ${repoPath}`);
+    return 1;
+  }
+  if (config.line === undefined) {
+    environment.out(NO_LINE_CONFIGURED);
+    return 1;
+  }
+  const session = await openSession(environment);
+  const program = await resolveProgram(session, config.projectId, options.program);
+  if (program === undefined) {
+    environment.err(`no program of project ${config.projectId} is named ${options.program}`);
+    return 1;
+  }
+  if (decide === "accept") {
+    const answer = LineAcceptResponseSchema.parse(
+      await send(session.transport, {
+        method: "POST",
+        path: routes.lineAccept(config.projectId, config.line.branch),
+        body: { program },
+      }),
+    );
+    environment.out(`queued ${answer.queued.program} up to ${short(answer.queued.upTo)}`);
+    environment.out(`the line's run: ${answer.run}`);
+    return 0;
+  }
+  const answer = LineDiscardResponseSchema.parse(
+    await send(session.transport, {
+      method: "POST",
+      path: routes.lineDiscard(config.projectId, config.line.branch),
+      body: { program, reason: options.reason },
+    }),
+  );
+  environment.out(
+    `discarded ${answer.program} up to ${short(answer.upTo)}: by ${answer.discarded.by} at ${answer.discarded.at}, because ${answer.discarded.reason}`,
+  );
+  environment.out(
+    "the program's branch is untouched; it can still be accepted later with `nightshift line accept`",
+  );
+  return 0;
+};
+
+export const lineAccept = (
+  environment: CliEnvironment,
+  options: LineDoorOptions,
+): Promise<number> => lineDoorDecision(environment, options, "accept");
+
+export const lineDiscard = (
+  environment: CliEnvironment,
+  options: LineDoorOptions,
+): Promise<number> => lineDoorDecision(environment, options, "discard");

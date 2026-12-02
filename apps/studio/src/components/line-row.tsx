@@ -61,6 +61,7 @@ export const LineRow = ({
   const record = line.data;
   const composition = record?.compositions.at(-1);
   const parked = record?.parked ?? [];
+  const waiting = (record?.door ?? []).filter((entry) => entry.decision === undefined).length;
   const shown = all ? parked : parked.slice(0, PARKED_SHOWN);
   return (
     <li className="grid gap-1 border-b py-3 text-sm last:border-b-0" data-testid="line-row">
@@ -103,6 +104,11 @@ export const LineRow = ({
           <span className="text-muted-foreground"> · verification </span>
           {composition.verification.outcome}
           <span className="text-muted-foreground"> · {readable(composition.composedAt, now)}</span>
+        </p>
+      )}
+      {waiting === 0 ? null : (
+        <p className="text-status-warning-foreground" data-testid="line-door-waiting">
+          {waiting} waiting for a decision
         </p>
       )}
       {parked.length === 0 ? null : (

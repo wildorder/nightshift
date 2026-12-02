@@ -314,6 +314,32 @@ export const LinePromotionSchema = z.strictObject({
 });
 export type LinePromotion = z.infer<typeof LinePromotionSchema>;
 
+/**
+ * A program at the line's door (S-01): its newest published head and since
+ * when it has waited, and the decision taken, if any.
+ */
+export const LineDoorEntrySchema = z
+  .strictObject({
+    program: ProgramIdSchema,
+    /** The newest commit the program has published. */
+    upTo: CommitShaSchema,
+    since: IsoTimestampSchema,
+    why: z.enum(["held", "reverted"]),
+    decision: z
+      .strictObject({
+        kind: z.enum(["accepted", "discarded"]),
+        by: z.string().min(1),
+        at: IsoTimestampSchema,
+        reason: z.string().min(1).max(MAX_LINE_WORDS_CHARS).optional(),
+      })
+      .optional(),
+  })
+  .refine((entry) => entry.decision?.kind !== "discarded" || entry.decision.reason !== undefined, {
+    path: ["decision", "reason"],
+    error: "a discarded decision needs a reason",
+  });
+export type LineDoorEntry = z.infer<typeof LineDoorEntrySchema>;
+
 const LineRecordShape = z.strictObject({
   ...projectScoped,
   branch: LineBranchSchema,
@@ -334,6 +360,13 @@ const LineRecordShape = z.strictObject({
   parked: z.array(LineParkedSchema),
   /** The parked entries sent back to the queue, newest `MAX_LINE_PARKED` kept (P25, D-P25-05). */
   requeued: z.array(LineRequeuedSchema).optional(),
+  /**
+   * The line's door: one entry per program, the programs waiting for a
+   * decision, each with its newest published head and since when, and the
+   * decisions taken. Deliberately apart from `queue` (the composer takes the
+   * whole queue as a batch) and `held` (the composer's repair holds).
+   */
+  door: z.array(LineDoorEntrySchema).optional(),
   push: LinePushSchema.optional(),
   waiting: LineWaitingSchema.optional(),
   /** The promotion pull request, when the line names a branch it promotes to. */
@@ -516,6 +549,38 @@ export const LineRequeueResponseSchema = z.strictObject({
   released: z.boolean().optional(),
 });
 export type LineRequeueResponse = z.infer<typeof LineRequeueResponseSchema>;
+
+/** `POST …/line/accept?branch=`: a person lets a program at the door onto the line. */
+export const LineAcceptBodySchema = z.strictObject({
+  program: ProgramIdSchema,
+});
+export type LineAcceptBody = z.infer<typeof LineAcceptBodySchema>;
+
+export const LineAcceptResponseSchema = z.strictObject({
+  program: ProgramIdSchema,
+  queued: z.strictObject({ program: ProgramIdSchema, upTo: CommitShaSchema }),
+  /** What starting the line's run answered: `started`, `live`, or `waiting` with why. */
+  run: z.string().min(1),
+});
+export type LineAcceptResponse = z.infer<typeof LineAcceptResponseSchema>;
+
+/** `POST …/line/discard?branch=`: a person turns a program at the door away, with a reason. */
+export const LineDiscardBodySchema = z.strictObject({
+  program: ProgramIdSchema,
+  reason: z.string().min(1).max(MAX_LINE_WORDS_CHARS),
+});
+export type LineDiscardBody = z.infer<typeof LineDiscardBodySchema>;
+
+export const LineDiscardResponseSchema = z.strictObject({
+  program: ProgramIdSchema,
+  upTo: CommitShaSchema,
+  discarded: z.strictObject({
+    by: z.string().min(1),
+    at: IsoTimestampSchema,
+    reason: z.string().min(1).max(MAX_LINE_WORDS_CHARS),
+  }),
+});
+export type LineDiscardResponse = z.infer<typeof LineDiscardResponseSchema>;
 
 /** `POST …/line/bundle-upload-url?branch=`. */
 export const LineBundleUploadUrlBodySchema = z.strictObject({

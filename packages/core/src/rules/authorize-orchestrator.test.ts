@@ -118,6 +118,8 @@ const EXPECTED: Readonly<Record<Operation, ExecutionAccess>> = {
   "line.push": "forbidden",
   "line.createBundleUploadUrl": "forbidden",
   "line.requeue": "forbidden",
+  "line.accept": "forbidden",
+  "line.discard": "forbidden",
   "publication.request": "forbidden",
   "publication.strand": "forbidden",
   "publication.list": "forbidden",
@@ -179,7 +181,10 @@ describe("an orchestrator execution principal (D-P6-04)", () => {
   it.each(ALL_OPERATIONS)("decides %s on its own node as the table says", (operation) => {
     const result = authorize(orchestrator, operation, at("self", LEGITIMATE.self));
     if (EXPECTED[operation] === "forbidden") {
-      expect(result).toMatchObject({ allowed: false, reason: "execution_forbidden_operation" });
+      expect(result).toMatchObject({
+        allowed: false,
+        reason: "execution_forbidden_operation",
+      });
     } else {
       expect(result).toEqual({ allowed: true });
     }
@@ -231,12 +236,20 @@ describe("an orchestrator execution principal (D-P6-04)", () => {
 
   it("reads its own program's contract and refuses another program's (P21 S-02)", () => {
     const own = at("self", LEGITIMATE.self);
-    expect(authorize(orchestrator, "program.get", own)).toEqual({ allowed: true });
+    expect(authorize(orchestrator, "program.get", own)).toEqual({
+      allowed: true,
+    });
     expect(
-      authorize(orchestrator, "program.get", { ...own, programId: elsewhere.scope.programId }),
+      authorize(orchestrator, "program.get", {
+        ...own,
+        programId: elsewhere.scope.programId,
+      }),
     ).toMatchObject({ allowed: false, reason: "execution_out_of_scope" });
     expect(
-      authorize(orchestrator, "program.get", { ...own, projectId: elsewhere.scope.projectId }),
+      authorize(orchestrator, "program.get", {
+        ...own,
+        projectId: elsewhere.scope.projectId,
+      }),
     ).toMatchObject({ allowed: false, reason: "execution_out_of_scope" });
   });
 

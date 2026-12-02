@@ -327,7 +327,14 @@ export const strandAttempts = (
     const hasDeferredWork = descendantsOf(tree, node.executionNodeId).some(
       (id) => tree.nodes.get(id)?.status === "deferred",
     );
-    return [{ strandId, status: node.status, createdAt: node.createdAt, hasDeferredWork }];
+    return [
+      {
+        strandId,
+        status: node.status,
+        createdAt: node.createdAt,
+        hasDeferredWork,
+      },
+    ];
   });
 };
 
@@ -504,6 +511,8 @@ const sectionHasBody = (section: string | undefined): boolean =>
 
 export type PlanReason =
   | { readonly kind: "base_branch_not_line"; readonly message: string }
+  | { readonly kind: "hold_without_line"; readonly message: string }
+  | { readonly kind: "line_entry_in_line"; readonly message: string }
   | { readonly kind: "promote_to_line"; readonly message: string }
   | { readonly kind: "no_strands"; readonly message: string }
   /**
@@ -512,7 +521,11 @@ export type PlanReason =
    * which reads only the files.
    */
   | { readonly kind: "correction_invalid"; readonly message: string }
-  | { readonly kind: "unclaimed_criterion"; readonly criterionId: string; readonly message: string }
+  | {
+      readonly kind: "unclaimed_criterion";
+      readonly criterionId: string;
+      readonly message: string;
+    }
   | {
       readonly kind: "unknown_criterion";
       readonly strandId: string;
@@ -535,7 +548,11 @@ export type PlanReason =
       readonly cycle: readonly string[];
       readonly message: string;
     }
-  | { readonly kind: "missing_section"; readonly strandId: string; readonly message: string }
+  | {
+      readonly kind: "missing_section";
+      readonly strandId: string;
+      readonly message: string;
+    }
   | {
       readonly kind: "unknown_prerequisite";
       readonly strandId: string;
@@ -568,7 +585,11 @@ export type PlanReason =
       readonly prerequisiteId: string;
       readonly message: string;
     }
-  | { readonly kind: "unanswered_decision"; readonly decisionId: string; readonly message: string }
+  | {
+      readonly kind: "unanswered_decision";
+      readonly decisionId: string;
+      readonly message: string;
+    }
   /** P14 (D-P14-02, D-P14-04): why the program exists, and the human's words for it. */
   | { readonly kind: "no_stories"; readonly message: string }
   | {
@@ -577,7 +598,11 @@ export type PlanReason =
       readonly missing: readonly ("who" | "problem" | "outcome")[];
       readonly message: string;
     }
-  | { readonly kind: "unserved_story"; readonly storyId: string; readonly message: string }
+  | {
+      readonly kind: "unserved_story";
+      readonly storyId: string;
+      readonly message: string;
+    }
   | {
       readonly kind: "criterion_serves_no_story";
       readonly criterionId: string;
@@ -729,8 +754,14 @@ const stepTimeReasons = (contract: ProgramContract): PlanReason[] => {
   const wallClock = contract.costPolicy.maxWallClockSeconds;
   if (wallClock === undefined) return [];
   const named = [
-    ...(contract.setup ?? []).map((step) => ({ step, label: `setup step ${step.id}` })),
-    ...contract.verification.map((step) => ({ step, label: `verification step ${step.id}` })),
+    ...(contract.setup ?? []).map((step) => ({
+      step,
+      label: `setup step ${step.id}`,
+    })),
+    ...contract.verification.map((step) => ({
+      step,
+      label: `verification step ${step.id}`,
+    })),
   ];
   return named.flatMap(({ step, label }): PlanReason[] => {
     const timeout = step.timeoutSeconds ?? DEFAULT_STEP_TIMEOUT_SECONDS;
@@ -907,6 +938,31 @@ const baseBranchReasons = (contract: ProgramContract): PlanReason[] => {
   ];
 };
 
+/** A program holding at the line's door needs a line to hold at. */
+const holdReasons = (contract: ProgramContract): PlanReason[] => [
+  ...(contract.lineEntry === "hold" && contract.line === undefined
+    ? [
+        {
+          kind: "hold_without_line" as const,
+          message:
+            "lineEntry is `hold`, but this project has no line for the program to wait at the door of: " +
+            "add `line` to nightshift.config.json, or remove lineEntry",
+        },
+      ]
+    : []),
+  // `line` is inherited whole, so a choice stated inside it is the project's, not the program's.
+  ...((contract.line as { entry?: unknown } | undefined)?.entry !== undefined
+    ? [
+        {
+          kind: "line_entry_in_line" as const,
+          message:
+            "the contract's `line` states `entry`, but the program's choice is its own: say `lineEntry` " +
+            "at the top level of the contract instead, and keep `line.entry` for nightshift.config.json",
+        },
+      ]
+    : []),
+];
+
 /** A line promotes to another branch, never to itself. */
 const promoteReasons = (contract: ProgramContract): PlanReason[] =>
   contract.line?.promote !== undefined && contract.line.promote.to === contract.line.branch
@@ -952,6 +1008,7 @@ export const checkPlan = (
       : []),
     ...baseBranchReasons(contract),
     ...promoteReasons(contract),
+    ...holdReasons(contract),
     ...storyReasons(contract, conversation),
     ...criteriaReasons(contract, strands),
     ...strands.flatMap((strand) => strandReasons(contract, strand, planSections)),

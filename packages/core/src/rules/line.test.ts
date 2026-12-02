@@ -7,13 +7,18 @@ import {
   makeLineVerification,
 } from "../testing/factories.js";
 import {
+  acceptAtDoor,
   appendQueueEntry,
   capReached,
   chargeDispatchUsage,
   composeBatch,
   DEFAULT_LINE_MONTHLY_USD,
+  discardAtDoor,
+  discardedAtDoor,
   dispatchChargeDue,
   dispatchChargeKey,
+  doorEntryOf,
+  enterLine,
   isRequeued,
   LINE_COMPOSITION_SECONDS,
   LINE_IDLE_SECONDS,
@@ -26,6 +31,8 @@ import {
   occupiesComputeSlot,
   parkBatch,
   previousMonthOf,
+  programHolds,
+  putAtDoor,
   recordAttempt,
   releaseRefusedPush,
   requestPush,
@@ -33,6 +40,7 @@ import {
   resolvePush,
   settleBatch,
   takeBatch,
+  waitingAtDoor,
 } from "./line.js";
 
 const f = createFixtures();
@@ -1035,5 +1043,101 @@ describe("requeueParked (P25, D-P25-05)", () => {
       ok: false,
       reason: "nothing_parked",
     });
+  });
+});
+
+describe("the line's door (S-01)", () => {
+  const T1 = "2026-10-27T12:00:00.000Z";
+  const T2 = "2026-10-27T13:00:00.000Z";
+  const okRecord = (change: ReturnType<typeof acceptAtDoor>): LineRecord => {
+    if (!change.ok) throw new Error(change.detail);
+    return change.record;
+  };
+  const held = (): LineRecord => enterLine(empty(), { program: P1, upTo: A }, true, AT);
+
+  it("programHolds needs a line and hold", () => {
+    expect(programHolds({ line: {}, lineEntry: "hold" } as never)).toBe(true);
+    expect(programHolds({ lineEntry: "hold" } as never)).toBe(false);
+    expect(programHolds({ line: {}, lineEntry: "flow" } as never)).toBe(false);
+    expect(programHolds({ line: {} } as never)).toBe(false);
+  });
+
+  it("flow with no entry queues as today", () => {
+    const r = enterLine(empty(), { program: P1, upTo: A }, false, AT);
+    expect(r).toEqual(appendQueueEntry(empty(), { program: P1, upTo: A }, AT));
+    expect(r.door).toBeUndefined();
+  });
+
+  it("hold with no entry adds a door entry and leaves the queue", () => {
+    const r = held();
+    expect(r.queue).toEqual([]);
+    expect(doorEntryOf(r, P1)).toEqual({ program: P1, upTo: A, since: AT, why: "held" });
+    expect(waitingAtDoor(r)).toHaveLength(1);
+    expect(doorEntryOf(r, P2)).toBeUndefined();
+  });
+
+  it("refresh keeps since and moves upTo", () => {
+    const r = enterLine(held(), { program: P1, upTo: B }, true, LATER);
+    expect(doorEntryOf(r, P1)).toMatchObject({ upTo: B, since: AT });
+    expect(r.queue).toEqual([]);
+    const p = putAtDoor(held(), { program: P1, upTo: B }, "held", LATER);
+    expect(doorEntryOf(p, P1)).toMatchObject({ upTo: B, since: AT });
+  });
+
+  it("accepted then entered again queues the new head", () => {
+    const accepted = okRecord(acceptAtDoor(held(), P1, "alice", T1));
+    expect(accepted.queue.map((q) => q.upTo)).toEqual([A]);
+    expect(doorEntryOf(accepted, P1)?.decision).toEqual({ kind: "accepted", by: "alice", at: T1 });
+    const r = enterLine(accepted, { program: P1, upTo: B }, true, T2);
+    expect(r.queue.map((q) => q.upTo)).toEqual([A, B]);
+    expect(doorEntryOf(r, P1)).toMatchObject({ upTo: B });
+  });
+
+  it("discarded then entered again queues nothing and stays discarded", () => {
+    const d = okRecord(discardAtDoor(held(), P1, "alice", "no", T1));
+    expect(d.queue).toEqual([]);
+    expect(discardedAtDoor(d)).toHaveLength(1);
+    expect(waitingAtDoor(d)).toHaveLength(0);
+    const r = enterLine(d, { program: P1, upTo: B }, true, T2);
+    expect(r.queue).toEqual([]);
+    expect(doorEntryOf(r, P1)).toMatchObject({
+      upTo: B,
+      decision: { kind: "discarded", reason: "no" },
+    });
+  });
+
+  it("accepts a discarded entry", () => {
+    const d = okRecord(discardAtDoor(held(), P1, "alice", "no", T1));
+    const r = okRecord(acceptAtDoor(d, P1, "bob", T2));
+    expect(r.queue.map((q) => q.upTo)).toEqual([A]);
+    expect(doorEntryOf(r, P1)?.decision?.kind).toBe("accepted");
+  });
+
+  it("refuses accept and discard of an absent or wrong-state entry", () => {
+    expect(acceptAtDoor(empty(), P1, "a", T1)).toMatchObject({ ok: false, reason: "not_at_door" });
+    expect(discardAtDoor(empty(), P1, "a", "x", T1)).toMatchObject({
+      ok: false,
+      reason: "not_at_door",
+    });
+    const accepted = okRecord(acceptAtDoor(held(), P1, "a", T1));
+    expect(acceptAtDoor(accepted, P1, "a", T2)).toMatchObject({ ok: false, reason: "not_at_door" });
+    expect(discardAtDoor(accepted, P1, "a", "x", T2)).toMatchObject({
+      ok: false,
+      reason: "not_at_door",
+    });
+    const d = okRecord(discardAtDoor(held(), P1, "a", "x", T1));
+    expect(discardAtDoor(d, P1, "a", "y", T2)).toMatchObject({ ok: false, reason: "not_at_door" });
+  });
+
+  it("putAtDoor with why reverted replaces an accepted decision", () => {
+    const accepted = okRecord(acceptAtDoor(held(), P1, "a", T1));
+    const r = putAtDoor(accepted, { program: P1, upTo: B }, "reverted", T2);
+    expect(doorEntryOf(r, P1)).toEqual({ program: P1, upTo: B, since: T2, why: "reverted" });
+    expect(r.door).toHaveLength(1);
+  });
+
+  it("an accepted program entered with the same head queues nothing twice", () => {
+    const accepted = okRecord(acceptAtDoor(held(), P1, "a", T1));
+    expect(enterLine(accepted, { program: P1, upTo: A }, false, T2).queue).toHaveLength(1);
   });
 });
