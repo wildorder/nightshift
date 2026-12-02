@@ -100,6 +100,18 @@ export interface LineCheckoutPort {
     message: string,
   ): Promise<LineRevertOutcome>;
   /**
+   * One commit with the tree of `repair` (the repair's commit), first parent `parent`
+   * (the line head the revert or return started from) and second parent `repair`, so
+   * the repair history stays off the first-parent chain. The worktree is left clean
+   * at that commit; no ref is written.
+   */
+  joinRepair(
+    wt: LineWorktree,
+    repair: CommitSha,
+    parent: CommitSha,
+    message: string,
+  ): Promise<CommitSha>;
+  /**
    * For each path, the programs (by their `Merge program <id> ` subject) of the
    * newest first-parent merges of `lineHead` that touched it, other than `exceptProgram`.
    */

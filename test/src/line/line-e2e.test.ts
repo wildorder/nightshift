@@ -1720,16 +1720,19 @@ const expectOneNewCommit = (before: string, subject: string, repaired = false): 
   const head = origin.refOf(LINE_REF) as string;
   expect(head).not.toBe(before);
   expect(origin.isAncestor(before, head)).toBe(true);
-  const added = git(origin.bare, "rev-list", `${before}..${head}`).split("\n");
+  // The first-parent history gains exactly one commit, repaired or not.
+  const added = git(origin.bare, "rev-list", "--first-parent", `${before}..${head}`).split("\n");
+  expect(added).toHaveLength(1);
+  expect(subjectAt(head)).toBe(subject);
   if (!repaired) {
-    expect(added).toHaveLength(1);
-    expect(subjectAt(head)).toBe(subject);
+    expect(parentsAt(head)).toEqual([before]);
   } else {
-    // A repaired revert is the revert commit and the repair's commit that resolves it.
-    expect(added).toHaveLength(2);
-    expect(parentsAt(head)).toEqual([added[1]]);
-    expect(subjectAt(added[1] as string)).toBe(subject);
-    expect(parentsAt(added[1] as string)).toEqual([before]);
+    // A repaired one has the line it began from first and the repair, off the chain, second.
+    const [first, repair, ...rest] = parentsAt(head);
+    expect(first).toBe(before);
+    expect(rest).toEqual([]);
+    expect(origin.isAncestor(repair as string, head)).toBe(true);
+    expect(origin.isAncestor(repair as string, before)).toBe(false);
   }
   // Every push the server took was a fast-forward of the one before.
   const pushes = origin.linePushes;
@@ -1963,6 +1966,47 @@ describe("a program reverted off the line", () => {
     expect(composition?.ranges).toMatchObject([{ program: idOf("a"), upTo: commits.a2 }]);
     expect(composition?.revert?.kind).toBe("return");
     expect(origin.refOf("refs/heads/program/a")).toBe(branch);
+  });
+
+  it("merges a head published meanwhile after a return whose undo conflicts and is repaired", async () => {
+    const { commits } = origin;
+    await plane.land("a", commits.a1, commits.base);
+    await plane.land("b", commits.b1, commits.base);
+    expect((await ownerFor(await plane.lineRun())).code).toBe(0);
+    await requestRevertOf("b");
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+    // The line takes a's change to the top of shared.txt, which the return of b puts back.
+    await plane.land("a", commits.a2, commits.a1);
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+    const before = origin.refOf(LINE_REF) as string;
+    expect(origin.show(before, "shared.txt")).toMatch(/^from a\n/);
+
+    await plane.land("b", commits.b2, commits.b1);
+    const accepted = await asPerson("POST", "/accept", { program: idOf("b") });
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    const returned = await ownerFor(await plane.latestLineRun(), {
+      worker: settleSharedTop("from a"),
+    });
+    expect(returned.code).toBe(0);
+    expect(returned.repairs.objectives).toHaveLength(1);
+
+    const head = origin.refOf(LINE_REF) as string;
+    expect(origin.isAncestor(before, head)).toBe(true);
+    const [first, second] = parentsAt(head);
+    expect(second).toBe(commits.b2);
+    expect(subjectAt(first as string)).toBe(`Return program ${idOf("b")} to the line`);
+    const [line, repair] = parentsAt(first as string);
+    expect(line).toBe(before);
+    expect(repair).toBeDefined();
+    expect(origin.isAncestor(commits.b2, head)).toBe(true);
+    expect(origin.show(head, "b.txt")).toBe("b");
+    expect(origin.show(head, "c.txt")).toBe("c");
+    expect(origin.show(head, "shared.txt")).toMatch(/^from a\n/);
+    const composition = (await plane.lineRecord()).compositions.at(-1);
+    expect(composition?.commit).toBe(head);
+    expect(composition?.repair).toBeDefined();
+    expect(composition?.ranges).toMatchObject([{ program: idOf("b"), upTo: commits.b2 }]);
+    expect(composition?.revert?.kind).toBe("return");
   });
 
   it("parks a revert whose repairs are spent, retries it on requeue, and does not respend a replaced owner's", async () => {

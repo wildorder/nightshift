@@ -359,4 +359,28 @@ describe("the line composer's return", () => {
     expect(h.settled[1]?.composition?.repair).toEqual(REF);
     assertSchemas(h);
   });
+
+  it("merges the newer head after a conflicting undo is repaired", async () => {
+    const h = await setup(repairWith({ "a.txt": "merged\n" }));
+    const { a, head, reverted } = await revertedLine(h);
+    const otherHead = await h.lr.commit("line", { "a.txt": "other\n" });
+    await git(nodeGitRunner, ["branch", "-f", "p1", a], { cwd: h.lr.repo });
+    const newer = await h.lr.commit("p1", { "b.txt": "b\n" });
+    h.lastComposed = a;
+    h.batch = returnBatch(head, reverted, newer);
+    await h.composer.step();
+    expect(h.events).toEqual(["record:1", "launch:1"]);
+    const composition = h.settled[1]?.composition;
+    expect(composition?.ranges).toEqual([{ program: P1, from: a, upTo: newer }]);
+    expect(composition?.repair).toEqual(REF);
+    const commit = composition?.commit as string;
+    const [first, second] = await parentsOf(h.lr, commit);
+    expect(second).toBe(newer);
+    // The first parent is the one commit naming the program, on the head the return began from.
+    expect(await subjectOf(h.lr, first as string)).toBe(`Return program ${P1} to the line`);
+    expect((await parentsOf(h.lr, first as string))[0]).toBe(otherHead);
+    expect(await h.lr.readFileAtCommit(commit, "a.txt")).toBe("merged\n");
+    expect(await h.lr.readFileAtCommit(commit, "b.txt")).toBe("b\n");
+    assertSchemas(h);
+  });
 });

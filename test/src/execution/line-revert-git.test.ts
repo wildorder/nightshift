@@ -136,6 +136,72 @@ describe("the line checkout's revert", () => {
     await checkout.close(wt2);
   });
 
+  it("joins a repaired revert into one commit with the repair as its second parent", async () => {
+    const { lr, checkout } = await setup();
+    const base = await lr.commit("line", { "f.txt": "base\n" });
+    await git(nodeGitRunner, ["branch", "-f", "p1", base], { cwd: lr.repo });
+    const a = await lr.commit("p1", { "f.txt": "one\n", "g.txt": "g\n" });
+    const merged = await mergeOnto(checkout, base, [{ program: P1, commit: a }]);
+    await git(nodeGitRunner, ["branch", "top", merged], { cwd: lr.repo });
+    const top = await lr.commit("top", { "f.txt": "two\n" });
+    const wt = await checkout.open(top);
+    const out = await checkout.revert(wt, await checkout.programMerges(top, P1), "Revert");
+    if (out.kind !== "conflict") throw new Error("expected a conflict");
+    await git(nodeGitRunner, ["branch", "repair", out.candidate], { cwd: lr.repo });
+    const fixed = await lr.commit("repair", { "f.txt": "resolved\n" });
+    const joined = await checkout.joinRepair(wt, fixed, top, `Revert program ${P1} off the line`);
+    expect(await parents(lr, joined)).toEqual([top, fixed]);
+    expect(await subject(lr, joined)).toBe(`Revert program ${P1} off the line`);
+    expect(await lr.readFileAtCommit(joined, "f.txt")).toBe("resolved\n");
+    expect(await checkout.sameTree(joined, fixed)).toBe(true);
+    expect(await checkout.head(wt)).toBe(joined);
+    const firstParent = (
+      await git(nodeGitRunner, ["rev-list", "--first-parent", `${top}..${joined}`], {
+        cwd: lr.repo,
+      })
+    )
+      .trim()
+      .split("\n");
+    expect(firstParent).toEqual([joined]);
+    await checkout.close(wt);
+  });
+
+  it("takes a repaired return's whole change out in a later revert", async () => {
+    const { lr, checkout } = await setup();
+    const base = await lr.commit("line", { "f.txt": "base\n" });
+    await git(nodeGitRunner, ["branch", "-f", "p1", base], { cwd: lr.repo });
+    const a = await lr.commit("p1", { "f.txt": "one\n", "a.txt": "a\n" });
+    const head = await mergeOnto(checkout, base, [{ program: P1, commit: a }]);
+    const wt = await checkout.open(head);
+    const reverted = await checkout.revert(
+      wt,
+      await checkout.programMerges(head, P1),
+      `Revert program ${P1} off the line`,
+    );
+    if (reverted.kind !== "reverted") throw new Error("expected a clean revert");
+    // The return's repair: the program's work back, with an extra file the repair added.
+    await git(nodeGitRunner, ["branch", "repair", reverted.head], { cwd: lr.repo });
+    const fixed = await lr.commit("repair", { "f.txt": "one\n", "a.txt": "a\n", "x.txt": "x\n" });
+    const returned = await checkout.joinRepair(
+      wt,
+      fixed,
+      reverted.head,
+      `Return program ${P1} to the line`,
+    );
+    expect(await checkout.programMerges(returned, P1)).toEqual([returned]);
+    const again = await checkout.revert(
+      wt,
+      await checkout.programMerges(returned, P1),
+      `Revert program ${P1} off the line`,
+    );
+    expect(again.kind).toBe("reverted");
+    if (again.kind !== "reverted") return;
+    expect(await lr.readFileAtCommit(again.head, "f.txt")).toBe("base\n");
+    expect(await lr.readFileAtCommit(again.head, "a.txt")).toBeUndefined();
+    expect(await lr.readFileAtCommit(again.head, "x.txt")).toBeUndefined();
+    await checkout.close(wt);
+  });
+
   it("names the programs whose merges last touched a path", async () => {
     const { lr, checkout } = await setup();
     const base = await lr.commit("line", { "shared.txt": "a\n", "only1.txt": "1\n" });

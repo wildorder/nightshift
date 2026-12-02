@@ -521,42 +521,60 @@ export const createLineComposer = (
           };
         } else {
           head = made.head;
-          if (request.upTo !== undefined && !(await checkout.isAncestor(request.upTo, head))) {
-            const from = await queue.lastComposed(program);
-            const wanted: LineRange = {
-              program,
-              ...(from === undefined ? {} : { from }),
-              upTo: request.upTo,
-            };
-            const joined = await checkout.merge(worktree, wanted.upTo, rangeMessage(wanted));
-            if (joined.kind === "conflict") {
-              const candidate = await checkout.conflictCandidate(
-                worktree,
-                wanted.upTo,
-                `Candidate for ${rangeLabel(wanted)}`,
-              );
-              failure = { cause: "line_conflict", paths: joined.paths, candidate, checks: [] };
-              head = undefined;
-            } else {
-              head = joined.head;
-              range = wanted;
-            }
+        }
+      }
+
+      let repaired: { commit: CommitSha; candidate: CommitSha; repair: LineRepairRef } | undefined;
+      let spent = request.repairs ?? 0;
+      let lastWords = request.lastWords;
+      let lastRepair: LineRepairRef | undefined;
+      for (;;) {
+        // A return also takes in the program's newer head, once its undo stands.
+        if (
+          failure === undefined &&
+          head !== undefined &&
+          kind === "return" &&
+          request.upTo !== undefined &&
+          range === undefined &&
+          !(await checkout.isAncestor(request.upTo, head))
+        ) {
+          const from = await queue.lastComposed(program);
+          const wanted: LineRange = {
+            program,
+            ...(from === undefined ? {} : { from }),
+            upTo: request.upTo,
+          };
+          range = wanted;
+          const joined = await checkout.merge(worktree, wanted.upTo, rangeMessage(wanted));
+          if (joined.kind === "conflict") {
+            const candidate = await checkout.conflictCandidate(
+              worktree,
+              wanted.upTo,
+              `Candidate for ${rangeLabel(wanted)}`,
+            );
+            failure = { cause: "line_conflict", paths: joined.paths, candidate, checks: [] };
+            head = undefined;
+          } else {
+            head = joined.head;
+            verification = undefined;
           }
         }
-      }
-
-      if (head !== undefined) {
-        const result = await verifyHead(head);
-        if (result.timedOut || passed()) return await park(merges, timeReason);
-        if (result.verification.outcome === "passed") {
-          verification = result.verification;
-        } else {
-          failure = { cause: "line_red", paths: [], candidate: head, checks: result.logs };
+        if (failure === undefined && verification === undefined) {
+          const result = await verifyHead(head as CommitSha);
+          if (result.timedOut || passed()) return await park(merges, timeReason);
+          if (result.verification.outcome === "passed") {
+            verification = result.verification;
+          } else {
+            failure = {
+              cause: "line_red",
+              paths: [],
+              candidate: head as CommitSha,
+              checks: result.logs,
+            };
+          }
         }
-      }
+        if (failure === undefined) break;
 
-      let repaired: { commit: CommitSha; repair: LineRepairRef } | undefined;
-      if (failure !== undefined) {
         const failed = failure;
         const standIn = (base: CommitSha): LineRange => ({ program, upTo: base });
         let paths = failed.paths;
@@ -569,9 +587,6 @@ export const createLineComposer = (
             .flat()
             .filter((path, at, all) => all.indexOf(path) === at);
         }
-        let spent = request.repairs ?? 0;
-        let lastWords = request.lastWords;
-        let lastRepair: LineRepairRef | undefined;
         for (;;) {
           if (spent >= MAX_LINE_REPAIRS) {
             const reason = `${lineCauseText({ cause: failed.cause, paths: failed.paths, checks: failed.checks })}; ${spent} repairs were spent${lastWords === undefined ? "" : `; the last repair failed: ${lastWords}`}`;
@@ -611,26 +626,38 @@ export const createLineComposer = (
             lastWords = answer.words;
             continue;
           }
-          const result = await verifyHead(answer.commit);
+          // One commit names the program: the repair's tree on the line head, the repair
+          // its second parent. That is the commit verified, settled and pushed.
+          const joined = await checkout.joinRepair(worktree, answer.commit, lineHead, message);
+          const result = await verifyHead(joined);
           if (result.timedOut || passed()) return await park(merges, timeReason);
           if (result.verification.outcome !== "passed") {
             const first = result.logs.find((log) => log.exitCode !== 0) ?? result.logs[0];
             lastWords = `the repair's result failed the landing checks${first === undefined ? "" : `: \`${first.command}\` exit ${first.exitCode ?? "none"}`}`;
             continue;
           }
-          head = answer.commit;
+          head = joined;
           verification = result.verification;
-          repaired = { commit: answer.commit, repair: answer.repair };
+          repaired = { commit: answer.commit, candidate: failed.candidate, repair: answer.repair };
+          failure = undefined;
           break;
         }
-        paths = await checkout.changedPaths(failed.candidate, repaired.commit);
+      }
+
+      if (repaired !== undefined) {
+        const paths = await checkout.changedPaths(repaired.candidate, repaired.commit);
         const touched =
           paths.length === 0 ? [] : await checkout.touchedBy(lineHead, paths, program);
         const entry = entryOf(
           merges,
           touched.length === 0 ? undefined : touched.slice(0, MAX_LINE_REVERT_TOUCHED),
         );
-        return await settleRevert(entry, repaired.commit, verification, repaired.repair);
+        return await settleRevert(
+          entry,
+          head as CommitSha,
+          verification as LineVerification,
+          repaired.repair,
+        );
       }
 
       return await settleRevert(

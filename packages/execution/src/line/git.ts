@@ -250,6 +250,24 @@ export const createLineCheckout = (options: LineCheckoutOptions): LineCheckoutPo
       return takeOut(wt, [net], message);
     },
 
+    async joinRepair(wt, repair, parent, message) {
+      const made = (
+        await run(wt, [
+          "commit-tree",
+          `${repair}^{tree}`,
+          "-p",
+          parent,
+          "-p",
+          repair,
+          "-m",
+          message,
+        ])
+      ).trim();
+      await run(wt, ["reset", "--hard", made]);
+      await run(wt, ["clean", "-fd"]);
+      return made;
+    },
+
     async touchedBy(lineHead, paths, exceptProgram) {
       const result: { path: string; programs: ProgramId[] }[] = [];
       for (const path of paths) {
