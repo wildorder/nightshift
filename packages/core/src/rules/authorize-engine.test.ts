@@ -62,6 +62,9 @@ const FORBIDDEN: readonly Operation[] = [
   "publication.retry",
   // P25: a person sends parked ranges back; the line's own engine never does.
   "line.requeue",
+  // S-01: accepting or discarding what waits at the door is a person's decision too.
+  "line.accept",
+  "line.discard",
   "computeRecommendation.get",
   "warmCache.get",
   "orgCredential.put",

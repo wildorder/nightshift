@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import { inheritFromConfig, NightshiftConfigSchema } from "./config.js";
 import { AGGREGATE_EXAMPLES } from "./examples.js";
 import {
+  LineAcceptBodySchema,
   LineBundleUploadUrlBodySchema,
   LineCompositionBodySchema,
   LineConfigSchema,
+  LineDiscardBodySchema,
+  LineDoorEntrySchema,
   LineParkBodySchema,
   LinePushBodySchema,
   LineRecordSchema,
@@ -139,13 +142,21 @@ describe("the line record", () => {
       aheadBy: 3,
       behindBy: 1,
       diverged: { commits: [{ sha: A, subject: "s" }], count: 1, since: AT },
-      blocked: { reason: "pull_requests_permission", detail: "d", since: AT, at: AT },
+      blocked: {
+        reason: "pull_requests_permission",
+        detail: "d",
+        since: AT,
+        at: AT,
+      },
       updatedAt: AT,
     };
     const parsed = LineRecordSchema.parse({ ...record, promotion });
     expect(parsed.promotion).toEqual(promotion);
     expect(
-      LineRecordSchema.safeParse({ ...record, promotion: { ...promotion, state: "x" } }).success,
+      LineRecordSchema.safeParse({
+        ...record,
+        promotion: { ...promotion, state: "x" },
+      }).success,
     ).toBe(false);
   });
 
@@ -297,9 +308,61 @@ describe("the line's request bodies and view", () => {
   });
 });
 
+describe("the line's door", () => {
+  it("lets a contract state lineEntry hold or flow, and refuses another", () => {
+    const base = AGGREGATE_EXAMPLES.ProgramContract as Record<string, unknown>;
+    expect(ProgramContractSchema.parse({ ...base, lineEntry: "hold" }).lineEntry).toBe("hold");
+    expect(ProgramContractSchema.parse({ ...base, lineEntry: "flow" }).lineEntry).toBe("flow");
+    expect(ProgramContractSchema.parse(base).lineEntry).toBeUndefined();
+    expect(ProgramContractSchema.safeParse({ ...base, lineEntry: "x" }).success).toBe(false);
+  });
+
+  const entry = { program: PROGRAM, upTo: A, since: AT, why: "held" as const };
+  it("parses a record without a door unchanged, and round-trips one with entries", () => {
+    expect(LineRecordSchema.parse(record).door).toBeUndefined();
+    const door = [
+      entry,
+      {
+        ...entry,
+        why: "reverted" as const,
+        decision: {
+          kind: "discarded" as const,
+          by: "ann",
+          at: AT,
+          reason: "not wanted",
+        },
+      },
+    ];
+    expect(LineRecordSchema.parse({ ...record, door }).door).toEqual(door);
+  });
+
+  it("refuses a discarded decision without a reason", () => {
+    const decision = { kind: "discarded", by: "ann", at: AT };
+    expect(LineDoorEntrySchema.safeParse({ ...entry, decision }).success).toBe(false);
+    expect(
+      LineDoorEntrySchema.safeParse({
+        ...entry,
+        decision: { ...decision, kind: "accepted" },
+      }).success,
+    ).toBe(true);
+  });
+
+  it("has bodies for accept and discard", () => {
+    expect(LineAcceptBodySchema.parse({ program: PROGRAM })).toEqual({
+      program: PROGRAM,
+    });
+    expect(LineDiscardBodySchema.safeParse({ program: PROGRAM }).success).toBe(false);
+    expect(LineDiscardBodySchema.safeParse({ program: PROGRAM, reason: "no" }).success).toBe(true);
+  });
+});
+
 describe("a legacy line record", () => {
   it("reads with its decisions and agents stripped", () => {
-    const parsed = LineRecordSchema.parse({ ...record, decisions: [{ choice: "x" }], agents: [] });
+    const parsed = LineRecordSchema.parse({
+      ...record,
+      decisions: [{ choice: "x" }],
+      agents: [],
+    });
     expect(parsed).toEqual({ ...record, held: [] });
     expect("decisions" in parsed).toBe(false);
   });
@@ -310,21 +373,33 @@ describe("held entries and repairs", () => {
 
   it("parses a record without held, and with held entries carrying repairs", () => {
     expect(LineRecordSchema.parse(record).held).toEqual([]);
-    const held = LineRecordSchema.parse({ ...record, held: [{ ...entry, repairs: 3 }] });
+    const held = LineRecordSchema.parse({
+      ...record,
+      held: [{ ...entry, repairs: 3 }],
+    });
     expect(held.held[0]?.repairs).toBe(3);
     expect(
-      LineRecordSchema.safeParse({ ...record, queue: [{ ...entry, repairs: 4 }] }).success,
+      LineRecordSchema.safeParse({
+        ...record,
+        queue: [{ ...entry, repairs: 4 }],
+      }).success,
     ).toBe(false);
   });
 
   it("accepts release on the take body and held on the settle body", () => {
     expect(
-      TakeLineBatchBodySchema.safeParse({ generation: 1, release: [{ program: PROGRAM, upTo: A }] })
-        .success,
+      TakeLineBatchBodySchema.safeParse({
+        generation: 1,
+        release: [{ program: PROGRAM, upTo: A }],
+      }).success,
     ).toBe(true);
     expect(TakeLineBatchBodySchema.safeParse({ generation: 1 }).success).toBe(true);
     expect(
-      LineSettleBodySchema.safeParse({ batchId: "b", parked: [], held: [entry] }).success,
+      LineSettleBodySchema.safeParse({
+        batchId: "b",
+        parked: [],
+        held: [entry],
+      }).success,
     ).toBe(true);
   });
 });
