@@ -375,12 +375,15 @@ const revertLines = (
         ? "no repair was needed"
         : `a repair was needed (repair run ${revert.repair.runId}, job ${revert.repair.jobContractId}; ${repairDecisionWords(repairs.get(revert.repair.jobContractId))})`;
     const merges = revert.merges;
+    const unpromoted = merges === undefined ? 0 : merges.filter((sha) => aheadShas.has(sha)).length;
     const reach =
       merges === undefined || merges.length === 0
         ? `if its work is already on \`${to}\`, this pull request removes it from \`${to}\``
-        : merges.some((sha) => aheadShas.has(sha))
-          ? `its work never reached \`${to}\`, so this pull request does not add it`
-          : `its work is already on \`${to}\`; this pull request removes it from \`${to}\``;
+        : unpromoted === 0
+          ? `its work is already on \`${to}\`; this pull request removes it from \`${to}\``
+          : unpromoted === merges.length
+            ? `its work never reached \`${to}\`, so this pull request does not add it`
+            : `part of its work is already on \`${to}\` (${merges.length - unpromoted} of its ${merges.length} merges were already promoted); this pull request removes that part from \`${to}\``;
     return `- ${label}: reverted off the line, ${asked}; ${repair}; ${reach}.`;
   });
 

@@ -446,6 +446,19 @@ describe("promotionBody: reverted programs", () => {
     expect(section).toContain("decided: restore the helper");
   });
 
+  it("says a program with one range promoted and one not is partly promoted", () => {
+    const record = line({
+      head: sha(4),
+      compositions: [revertComposition(4, 1, { merges: [sha(1), sha(2)] })],
+    });
+    const text = body({ record, ahead: compare([commit(2), commit(4)]) });
+    const section = text.slice(text.indexOf("## Reverted off the line"));
+    expect(section).toContain("part of its work is already on `main`");
+    expect(section).toContain("1 of its 2 merges were already promoted");
+    expect(section).toContain("removes that part from `main`");
+    expect(section).not.toContain("never reached");
+  });
+
   it("stays complete from the door once the revert composition is evicted", () => {
     const record = line({
       head: sha(4),
