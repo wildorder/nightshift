@@ -261,6 +261,7 @@ describe("the project page", () => {
     f: Parameters<Parameters<typeof mountStudio>[0]>[1],
     orgId: Parameters<Parameters<typeof mountStudio>[0]>[2],
     withLine: boolean,
+    door?: boolean,
   ) => {
     await stores.projects.put(makeProject(f, { orgId, projectId: PROJECT_ID, name: "keyart" }));
     const plan = makeProgramContract(f, { projectId: PROJECT_ID, objective: "The plan program" });
@@ -294,6 +295,31 @@ describe("the project page", () => {
     await stores.lines.update(PROJECT_ID as never, "nightshift/develop", () =>
       makeLineRecord(f, {
         head: "abcdef1234".padEnd(40, "0"),
+        ...(door === undefined
+          ? {}
+          : {
+              door: door
+                ? [
+                    ...["4", "5"].map((c) => ({
+                      program: plan.programId,
+                      upTo: c.repeat(40),
+                      since: "2026-09-27T11:00:00.000Z",
+                      why: "held" as const,
+                    })),
+                    {
+                      program: plan.programId,
+                      upTo: "6".repeat(40),
+                      since: "2026-09-27T11:00:00.000Z",
+                      why: "held" as const,
+                      decision: {
+                        kind: "accepted" as const,
+                        by: "me",
+                        at: "2026-09-27T11:10:00.000Z",
+                      },
+                    },
+                  ]
+                : [],
+            }),
         compositions: [
           composition("1".repeat(40), "c1"),
           composition("2234567890".padEnd(40, "0"), "c2"),
@@ -328,6 +354,27 @@ describe("the project page", () => {
     expect(programs.getAllByTestId("program-row")).toHaveLength(1);
     expect(programs.getByText("The plan program")).toBeTruthy();
     expect(programs.queryByText("The line program")).toBeNull();
+  });
+
+  it("shows how many programs wait at the line's door", async () => {
+    await mountStudio(
+      (stores, f, orgId) => seedLine(stores, f, orgId, true, true).then(() => undefined),
+      `/projects/${PROJECT_ID}`,
+    );
+    const line = within(await screen.findByRole("list", { name: "Line" }));
+    await waitFor(() =>
+      expect(line.getByTestId("line-door-waiting").textContent).toBe("2 waiting for a decision"),
+    );
+  });
+
+  it("shows no door count for an empty door", async () => {
+    await mountStudio(
+      (stores, f, orgId) => seedLine(stores, f, orgId, true, false).then(() => undefined),
+      `/projects/${PROJECT_ID}`,
+    );
+    const empty = within(await screen.findByRole("list", { name: "Line" }));
+    await waitFor(() => expect(empty.getByText("abcdef12")).toBeTruthy());
+    expect(empty.queryByTestId("line-door-waiting")).toBeNull();
   });
 
   it("renders no Line section for a project with no line program", async () => {

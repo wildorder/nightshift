@@ -305,7 +305,14 @@ export type LineReachState =
       readonly pushed: boolean;
       readonly pushedAt?: string;
     }
-  | { readonly kind: "parked"; readonly reason: string };
+  | { readonly kind: "parked"; readonly reason: string }
+  | {
+      readonly kind: "waiting";
+      readonly branch: string;
+      readonly since: string;
+      readonly why: "held" | "reverted";
+    }
+  | { readonly kind: "discarded"; readonly at: string; readonly reason: string };
 
 /** A head this run published to its program branch, and every state the line's record has it in. */
 export interface LineReachHead {
@@ -1074,7 +1081,13 @@ export const gatherReport = async (stores: ProjectStores, scope: RunScope): Prom
     ...(line === undefined ? {} : { line }),
     ...(program.kind !== "line" && program.line !== undefined
       ? {
-          lineReach: await gatherLineReach(stores, scope, program.line.branch, records.dispatch),
+          lineReach: await gatherLineReach(
+            stores,
+            scope,
+            program.line.branch,
+            program.repository.programBranch,
+            records.dispatch,
+          ),
         }
       : {}),
     ...p20,
@@ -1593,6 +1606,7 @@ const gatherLineReach = async (
   stores: ProjectStores,
   scope: RunScope,
   branch: string,
+  programBranch: string,
   dispatch: Dispatch | undefined,
 ): Promise<PlanLineReach> => {
   const heads = publishedHeadsOf(dispatch);
@@ -1635,6 +1649,19 @@ const gatherLineReach = async (
         for (const p of record.parked.filter((p) => p.ranges.some((r) => mine(r, head)))) {
           states.push({ kind: "parked", reason: p.reason });
         }
+        for (const d of (record.door ?? []).filter(
+          (d) => d.program === scope.programId && d.upTo === head,
+        )) {
+          if (d.decision === undefined) {
+            states.push({ kind: "waiting", branch: programBranch, since: d.since, why: d.why });
+          } else if (d.decision.kind === "discarded") {
+            states.push({
+              kind: "discarded",
+              at: d.decision.at,
+              reason: d.decision.reason ?? "",
+            });
+          }
+        }
       }
       return { head, states };
     }),
@@ -1660,6 +1687,10 @@ const renderLineReach = (reach: PlanLineReach | undefined): string[] => {
         }`;
       case "parked":
         return `parked: ${state.reason.replace(/\n/g, " ")}`;
+      case "waiting":
+        return `waiting for a decision at the line's door since ${state.since} (${state.why}); its work is on the branch \`${state.branch}\`; the owner decides with \`nightshift line accept\` or \`nightshift line discard\``;
+      case "discarded":
+        return `discarded at the line's door at ${state.at}: ${state.reason.replace(/\n/g, " ")}`;
     }
   };
   const lines: string[] = [`## Line \`${reach.branch}\``, ""];
