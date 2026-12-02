@@ -4,9 +4,11 @@ import {
   type LineQueueEntry,
   type LineRange,
   type LineRepairRef,
+  type LineRevertEntry,
   type LineVerification,
   MAX_LINE_COVERS,
   MAX_LINE_REPAIRS,
+  MAX_LINE_REVERT_TOUCHED,
   type ProgramId,
 } from "@nightshift/contracts";
 import { LINE_COMPOSITION_SECONDS } from "@nightshift/core";
@@ -410,7 +412,276 @@ export const createLineComposer = (
     );
   };
 
+  /**
+   * A revert or a return batch: composed on its own, never with ranges. The repairs
+   * run inline, one at a time, so the batch holds the queue behind it; every attempt,
+   * the first included, is charged durably before it launches.
+   */
+  const composeRevert = async (
+    batch: LineBatch,
+    lineHead: CommitSha,
+  ): Promise<LineBatchOutcome> => {
+    const request = batch.revert as NonNullable<LineBatch["revert"]>;
+    const { program, kind } = request;
+    const deadlineMs = clock.now() + (ports.limits?.seconds ?? LINE_COMPOSITION_SECONDS) * 1000;
+    const deadline = new Date(deadlineMs).toISOString();
+    const passed = () => clock.now() >= deadlineMs;
+    const outcome: LineBatchOutcome = {
+      batchId: batch.batchId,
+      head: lineHead,
+      composed: [],
+      parked: [],
+    };
+    const entryOf = (
+      merges: CommitSha[],
+      touched?: LineRevertEntry["touched"],
+    ): LineRevertEntry => ({
+      revertId: request.revertId,
+      program,
+      kind,
+      merges,
+      by: request.by,
+      requestedAt: request.requestedAt,
+      ...(request.reason === undefined ? {} : { reason: request.reason }),
+      ...(touched === undefined ? {} : { touched }),
+    });
+    const park = async (
+      merges: CommitSha[],
+      reason: string,
+      extra: Partial<ParkPart> = {},
+    ): Promise<LineBatchOutcome> => {
+      await queue.settle({
+        batchId: batch.batchId,
+        parked: [{ ranges: [], revert: entryOf(merges), reason, ...extra }],
+      });
+      outcome.parked.push({ ranges: [], reason });
+      return outcome;
+    };
+    const timeReason = `the composition's time limit passed before this ${kind} could be composed`;
+    const rangeMessage = (range: LineRange) => `Merge program ${rangeLabel(range)} into the line`;
+
+    let wt: LineWorktree | undefined;
+    try {
+      wt = await checkout.open(lineHead);
+      const worktree = wt;
+      let merges: CommitSha[];
+      let message: string;
+      let failure:
+        | {
+            cause: "line_conflict";
+            paths: string[];
+            candidate: CommitSha;
+            checks: LineCommandLog[];
+          }
+        | { cause: "line_red"; paths: string[]; candidate: CommitSha; checks: LineCommandLog[] }
+        | undefined;
+      let range: LineRange | undefined;
+      let head: CommitSha | undefined;
+      let verification: LineVerification | undefined;
+
+      const verifyHead = async (commit: CommitSha) =>
+        verifier.verify({ worktree, commit, base: lineHead, deadline });
+
+      if (kind === "revert") {
+        merges = await checkout.programMerges(lineHead, program);
+        if (merges.length === 0) return await park([], `nothing of ${program} is on the line`);
+        message = [
+          `Revert program ${program} off the line`,
+          "",
+          "Taken out, newest first:",
+          ...merges.map((merge) => `  ${merge}`),
+          "",
+          `Asked by ${request.by} at ${request.requestedAt}`,
+          ...(request.reason === undefined ? [] : [`Reason: ${request.reason}`]),
+        ].join("\n");
+        const made = await checkout.revert(worktree, merges, message);
+        if (made.kind === "conflict") {
+          failure = {
+            cause: "line_conflict",
+            paths: made.paths,
+            candidate: made.candidate,
+            checks: [],
+          };
+        } else {
+          head = made.head;
+        }
+      } else {
+        const undo = request.undo;
+        if (undo === undefined)
+          return await park([], `the return of ${program} names no revert to undo`);
+        merges = [undo.commit];
+        message = `Return program ${program} to the line`;
+        const made = await checkout.undo(worktree, undo.parent, undo.commit, message);
+        if (made.kind === "conflict") {
+          failure = {
+            cause: "line_conflict",
+            paths: made.paths,
+            candidate: made.candidate,
+            checks: [],
+          };
+        } else {
+          head = made.head;
+          if (request.upTo !== undefined && !(await checkout.isAncestor(request.upTo, head))) {
+            const from = await queue.lastComposed(program);
+            const wanted: LineRange = {
+              program,
+              ...(from === undefined ? {} : { from }),
+              upTo: request.upTo,
+            };
+            const joined = await checkout.merge(worktree, wanted.upTo, rangeMessage(wanted));
+            if (joined.kind === "conflict") {
+              const candidate = await checkout.conflictCandidate(
+                worktree,
+                wanted.upTo,
+                `Candidate for ${rangeLabel(wanted)}`,
+              );
+              failure = { cause: "line_conflict", paths: joined.paths, candidate, checks: [] };
+              head = undefined;
+            } else {
+              head = joined.head;
+              range = wanted;
+            }
+          }
+        }
+      }
+
+      if (head !== undefined) {
+        const result = await verifyHead(head);
+        if (result.timedOut || passed()) return await park(merges, timeReason);
+        if (result.verification.outcome === "passed") {
+          verification = result.verification;
+        } else {
+          failure = { cause: "line_red", paths: [], candidate: head, checks: result.logs };
+        }
+      }
+
+      let repaired: { commit: CommitSha; repair: LineRepairRef } | undefined;
+      if (failure !== undefined) {
+        const failed = failure;
+        const standIn = (base: CommitSha): LineRange => ({ program, upTo: base });
+        let paths = failed.paths;
+        if (failed.cause === "line_red") {
+          paths = (
+            await Promise.all(
+              merges.map((merge) => checkout.changedPaths(undefined, merge, lineHead)),
+            )
+          )
+            .flat()
+            .filter((path, at, all) => all.indexOf(path) === at);
+        }
+        let spent = request.repairs ?? 0;
+        let lastWords = request.lastWords;
+        let lastRepair: LineRepairRef | undefined;
+        for (;;) {
+          if (spent >= MAX_LINE_REPAIRS) {
+            const reason = `${lineCauseText({ cause: failed.cause, paths: failed.paths, checks: failed.checks })}; ${spent} repairs were spent${lastWords === undefined ? "" : `; the last repair failed: ${lastWords}`}`;
+            return await park(merges, reason, {
+              ...(lastRepair === undefined ? {} : { repair: lastRepair }),
+            });
+          }
+          if (passed()) return await park(merges, timeReason);
+          const attempt = spent + 1;
+          // Durable before the launch: a throw here launches nothing.
+          await queue.recordRevertAttempt?.({
+            revertId: request.revertId,
+            repairs: attempt,
+            ...(lastWords === undefined ? {} : { words: lastWords }),
+          });
+          spent = attempt;
+          let answer: RepairOutcome;
+          try {
+            answer = await ports.repair({
+              cause: failed.cause,
+              range: standIn(failed.candidate),
+              base: failed.candidate,
+              lineHead,
+              paths,
+              held: held.map((item) => item.range),
+              checks: failed.checks,
+              landedSince: [],
+              recentRepairs: [],
+              attempt,
+              revert: { program, kind, merges },
+            });
+          } catch (error) {
+            answer = { kind: "failed", words: `the repair threw: ${messageOf(error)}` };
+          }
+          if (answer.repair !== undefined) lastRepair = answer.repair;
+          if (answer.kind === "failed") {
+            lastWords = answer.words;
+            continue;
+          }
+          const result = await verifyHead(answer.commit);
+          if (result.timedOut || passed()) return await park(merges, timeReason);
+          if (result.verification.outcome !== "passed") {
+            const first = result.logs.find((log) => log.exitCode !== 0) ?? result.logs[0];
+            lastWords = `the repair's result failed the landing checks${first === undefined ? "" : `: \`${first.command}\` exit ${first.exitCode ?? "none"}`}`;
+            continue;
+          }
+          head = answer.commit;
+          verification = result.verification;
+          repaired = { commit: answer.commit, repair: answer.repair };
+          break;
+        }
+        paths = await checkout.changedPaths(failed.candidate, repaired.commit);
+        const touched =
+          paths.length === 0 ? [] : await checkout.touchedBy(lineHead, paths, program);
+        const entry = entryOf(
+          merges,
+          touched.length === 0 ? undefined : touched.slice(0, MAX_LINE_REVERT_TOUCHED),
+        );
+        return await settleRevert(entry, repaired.commit, verification, repaired.repair);
+      }
+
+      return await settleRevert(
+        entryOf(merges),
+        head as CommitSha,
+        verification as LineVerification,
+      );
+
+      async function settleRevert(
+        entry: LineRevertEntry,
+        commit: CommitSha,
+        proof: LineVerification,
+        repair?: LineRepairRef,
+      ): Promise<LineBatchOutcome> {
+        const ranges = range === undefined ? [] : [range];
+        const { bundleKey } = await publisher.stage({
+          head: commit,
+          expectedPredecessor: lineHead,
+        });
+        await queue.settle({
+          batchId: batch.batchId,
+          composition: {
+            commit,
+            parent: lineHead,
+            ranges,
+            revert: entry,
+            verification: proof,
+            ...(repair === undefined ? {} : { repair }),
+          },
+          parked: [],
+          push: { head: commit, expectedPredecessor: lineHead, bundleKey },
+        });
+        outcome.composed = ranges;
+        const result = await publisher.outcome({ head: commit });
+        outcome.published =
+          result.status === "published"
+            ? { status: result.status }
+            : { status: result.status, detail: result.detail };
+        if (result.status === "published") {
+          outcome.head = commit;
+          landed.push(...ranges);
+        }
+        return outcome;
+      }
+    } finally {
+      if (wt) await checkout.close(wt);
+    }
+  };
+
   const composeBatch = async (batch: LineBatch, lineHead: CommitSha): Promise<LineBatchOutcome> => {
+    if (batch.revert !== undefined) return composeRevert(batch, lineHead);
     const deadlineMs = clock.now() + (ports.limits?.seconds ?? LINE_COMPOSITION_SECONDS) * 1000;
     const deadline = new Date(deadlineMs).toISOString();
     const passed = () => clock.now() >= deadlineMs;

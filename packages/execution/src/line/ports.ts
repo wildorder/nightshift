@@ -28,6 +28,10 @@ export type LineMergeOutcome =
   | { kind: "merged"; head: CommitSha }
   | { kind: "conflict"; paths: string[]; detail: string };
 
+export type LineRevertOutcome =
+  | { kind: "reverted"; head: CommitSha }
+  | { kind: "conflict"; paths: string[]; candidate: CommitSha };
+
 export interface LineCheckoutPort {
   /** A fresh detached worktree at `base`. */
   open(base: CommitSha): Promise<LineWorktree>;
@@ -68,6 +72,42 @@ export interface LineCheckoutPort {
     upTo: CommitSha,
     lineHead?: CommitSha,
   ): Promise<string[]>;
+  /**
+   * The commits to take out for a program, newest first, on the first-parent
+   * history of `lineHead`: every merge whose subject starts with
+   * `Merge program <program> ` and every commit whose subject is
+   * `Return program <program> to the line`, stopping at the newest commit whose
+   * subject is `Revert program <program> off the line`.
+   */
+  programMerges(lineHead: CommitSha, program: ProgramId): Promise<CommitSha[]>;
+  /**
+   * At the worktree's head, takes out each commit against its first parent
+   * (`-m 1` for a merge), newest first, and commits the result once. On a
+   * conflict the candidate is the conflicted state (markers in the conflicting
+   * paths, every other change applied) as one single-parent commit on the head,
+   * and the worktree is returned to its previous head.
+   */
+  revert(wt: LineWorktree, commits: CommitSha[], message: string): Promise<LineRevertOutcome>;
+  /**
+   * One commit on the worktree's head taking out the net change `parent..commit`
+   * (a published revert composition, its repair commits included). Same outcomes
+   * as `revert`.
+   */
+  undo(
+    wt: LineWorktree,
+    parent: CommitSha,
+    commit: CommitSha,
+    message: string,
+  ): Promise<LineRevertOutcome>;
+  /**
+   * For each path, the programs (by their `Merge program <id> ` subject) of the
+   * newest first-parent merges of `lineHead` that touched it, other than `exceptProgram`.
+   */
+  touchedBy(
+    lineHead: CommitSha,
+    paths: string[],
+    exceptProgram: ProgramId,
+  ): Promise<{ path: string; programs: ProgramId[] }[]>;
   head(wt: LineWorktree): Promise<CommitSha>;
   isAncestor(ancestor: CommitSha, descendant: CommitSha): Promise<boolean>;
   /** Whether `commit` is present in the local repository (`git cat-file -e`); absent: assumed present. */
@@ -151,6 +191,16 @@ export interface LineQueuePort {
     repairs: number;
     words?: string;
   }): Promise<void>;
+  /**
+   * Writes a consumed repair attempt of a revert or return batch, with the words of
+   * the one that failed before it. The composer calls it, and waits for it, before
+   * every repair it launches, the first included. A throw means nothing launches.
+   */
+  recordRevertAttempt?(attempt: {
+    revertId: string;
+    repairs: number;
+    words?: string;
+  }): Promise<void>;
 }
 
 export interface LinePublisherPort {
@@ -187,6 +237,8 @@ export interface LineRepairRequest {
   }[];
   /** 1..3 within the lineage. */
   attempt: number;
+  /** Set when the request repairs a revert or a return; `range` is then a stand-in `{program, upTo: base}`. */
+  revert?: { program: ProgramId; kind: "revert" | "return"; merges: CommitSha[] };
 }
 
 export type RepairOutcome =
