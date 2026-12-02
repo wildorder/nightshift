@@ -1674,6 +1674,28 @@ describe("reverting a program off the line (S-02)", () => {
     expect(record?.reverts?.[0]).toMatchObject({ upTo: SHA_B, status: "queued" });
   });
 
+  it("refuses a program whose published head is still queued, and keeps the queue", async () => {
+    const w = await setup();
+    await seedLineRecords(w, {
+      queue: [{ program: w.f.scope.programId, upTo: SHA_B, enqueuedAt: NOW }],
+    });
+    const runId = w.f.ids.next("run");
+    await w.stores.runs.put(makeRun(w.f, { runId, status: "pending" }));
+    await w.stores.dispatches.put(
+      makeDispatch(w.f, {
+        runId,
+        status: "stopped",
+        publication: { intents: [], lineQueuedUpTo: SHA_B },
+      }),
+    );
+    await w.stores.runs.put(makeRun(w.f, { runId, status: "succeeded" }));
+    const response = await call(w, "POST", revertUrl(w), body(w));
+    expect(response.status).toBe(409);
+    const record = await w.stores.lines.get(w.f.scope.projectId, BRANCH);
+    expect(record?.reverts).toBeUndefined();
+    expect(record?.queue).toHaveLength(1);
+  });
+
   it("records a repair attempt on the revert the engine holds, and refuses another", async () => {
     const w = await setup();
     await seedLineRecords(w, { extra: { landed: landed(w) } });

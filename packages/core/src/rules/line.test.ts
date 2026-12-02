@@ -1293,6 +1293,27 @@ describe("reverting a program off the line (S-02)", () => {
       expect(ok(accepted).reverts?.[0]?.upTo).toBe(B);
     });
 
+    it("refuses evidence for a head that is only queued, and keeps the queue", () => {
+      const queued = appendQueueEntry(empty(), { program: P1, upTo: B }, AT);
+      const input = { program: P1, by: "ada", reason: "x", revertId: "r", evidence: { upTo: B } };
+      expect(requestRevert(queued, input, T1)).toMatchObject({
+        ok: false,
+        reason: "nothing_on_line",
+      });
+      expect(queued.queue).toHaveLength(1);
+    });
+
+    it("refuses evidence while a parked entry of the program is not requeued", () => {
+      const parked = {
+        ...empty(),
+        parked: [
+          { compositionId: "p-1", ranges: [{ program: P1, upTo: B }], parkedAt: AT, reason: "x" },
+        ],
+      } as unknown as LineRecord;
+      const input = { program: P1, by: "ada", reason: "x", revertId: "r", evidence: { upTo: B } };
+      expect(requestRevert(parked, input, T1).ok).toBe(false);
+    });
+
     it("does not let evidence override a door that says the program is off", () => {
       const evidence = { upTo: B };
       const input = { program: P1, by: "ada", reason: "x", revertId: "r", evidence };
@@ -1302,7 +1323,9 @@ describe("reverting a program off the line (S-02)", () => {
         reason: "nothing_on_line",
       });
       const accepted = ok(acceptAtDoor(held, P1, "ada", T1));
-      expect(requestRevert(accepted, input, T2).ok).toBe(true);
+      // Queued still, so not yet on the line; once nothing of it is pending, the evidence stands.
+      expect(requestRevert(accepted, input, T2).ok).toBe(false);
+      expect(requestRevert({ ...accepted, queue: [] }, input, T2).ok).toBe(true);
       const reverted = {
         ...putAtDoor(empty(), { program: P1, upTo: B }, "reverted", AT),
       };
@@ -1739,6 +1762,16 @@ describe("reverting a program off the line (S-02)", () => {
       expect(published.record.landed).toEqual([{ program: P1, upTo: A, at: T4 }]);
       expect(doorEntryOf(published.record, P1)?.revert?.returned).toBe(T4);
       expect(published.record.queue).toEqual([]);
+    });
+
+    it("a return composed without a range for the program leaves a newer head queued", () => {
+      const taken = returnTaken();
+      const during = enterLine(taken.record, { program: P1, upTo: B }, false, T4);
+      const settled = settleReturn(during);
+      expect(settled.reverts?.[0]).toMatchObject({ composedUpTo: A });
+      const published = resolvePush(settled, E, "published", undefined, T4);
+      if (!published.ok) throw new Error(published.reason);
+      expect(published.record.queue).toEqual([{ program: P1, upTo: B, enqueuedAt: T4 }]);
     });
 
     it("a head published while the return was taken is queued once the return publishes", () => {
