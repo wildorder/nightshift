@@ -202,6 +202,19 @@ target so only the promotion merges into it. This is the trade-off in choosing a
 line: a `main` line ships work as it lands, while a staging line with `promote`
 gives a reviewed promotion pull request before the work reaches the target.
 
+Ask the human whether the program holds at the line's door or flows onto it,
+and state it in the contract as `lineEntry: "hold"` or `"flow"`. When the
+contract states none, the project's `line.entry` in `nightshift.config.json`
+applies, and `flow` when neither says, so existing projects are unchanged. A
+held program builds, verifies and publishes its branch as usual, but its work
+reaches the line only after the owner runs `nightshift line accept` (or never,
+with `nightshift line discard`, its branch kept). So a program that wants to
+build on a held program's work builds on it only once that work has been
+accepted, and must not assume it is on the line. A program already on the line
+can be reverted with `nightshift line revert` (the line repairs itself where
+needed and reports what it changed); it then waits at the door like a held one
+and comes back through it with accept.
+
 Watch for a file every program appends to (foodfly's `docs/as-built.md` is the
 example). Each program's branch changes the same lines, so that file is where
 project-line repairs will concentrate. Plan to avoid it, or partition it so each
@@ -391,7 +404,7 @@ by id. Do not restate a scope or a `verifyCommand` in the plan; it will drift.
 
 The contract inherits from `nightshift.config.json` whatever it does not state
 (`projectId`, `setup`, `verification`, `modelPolicy`, `delegationLimits`, `costPolicy`,
-`examinationPolicy`, `defaultRisk`), so state only what differs. It always
+`examinationPolicy`, `defaultRisk`, and `lineEntry` from `line.entry`), so state only what differs. It always
 states `schemaVersion`, `programId` (mint one with `nightshift id prog`),
 `objective`, `repository`, `successCriteria`, `constraints`, `scope`,
 `createdAt`, and the planned part. The program's `scope` is `{ includes,
