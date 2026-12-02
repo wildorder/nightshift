@@ -394,6 +394,7 @@ const ownLine = async (
       for (const composition of record.compositions) {
         // Only a composition that reached the line counts: a rejected or never-pushed one
         // is requeued, and its upTo as `from` would leave the range empty.
+        // A revert composition names no range; a return's range counts as composed.
         if (composition.pushed === undefined) continue;
         for (const range of composition.ranges) {
           const at = Date.parse(composition.composedAt);
@@ -408,6 +409,13 @@ const ownLine = async (
       await plane.attempt({
         program,
         upTo,
+        repairs,
+        ...(words === undefined ? {} : { lastWords: words.slice(0, MAX_LINE_WORDS_CHARS) }),
+      });
+    },
+    recordRevertAttempt: async ({ revertId, repairs, words }) => {
+      await plane.revertAttempt({
+        revertId,
         repairs,
         ...(words === undefined ? {} : { lastWords: words.slice(0, MAX_LINE_WORDS_CHARS) }),
       });
@@ -520,11 +528,15 @@ const ownLine = async (
   // Under the refusal hold the queue, a batch, held ranges and repairs are left for the
   // retry the plane offers (a new push or a start); only a push in flight or an
   // engine job still running keeps the owner.
+  // A revert or return waits as a request, not as a queue entry, until it is taken.
+  const revertQueued = (record: LineRecord): boolean =>
+    (record.reverts ?? []).some((request) => request.status === "queued");
   const hasWork = (record: LineRecord): boolean =>
     pendingPush(record) !== undefined ||
     !line.engine.idle() ||
     (!refused(record) &&
       (record.queue.length > 0 ||
+        revertQueued(record) ||
         record.batch !== undefined ||
         composer.needsRecovery() ||
         stranded(record) ||
@@ -564,13 +576,19 @@ const ownLine = async (
     if (
       !refused(record) &&
       (record.queue.length > 0 ||
+        revertQueued(record) ||
         record.batch !== undefined ||
         !composer.idle() ||
         composer.needsRecovery() ||
         stranded(record))
     ) {
       idleSince = undefined;
-      if (composer.idle() && record.queue.length === 0 && record.batch === undefined) {
+      if (
+        composer.idle() &&
+        record.queue.length === 0 &&
+        !revertQueued(record) &&
+        record.batch === undefined
+      ) {
         if (record.held.length > 0) strandedDrains += 1;
         say("taking back the ranges an earlier owner left held");
       }

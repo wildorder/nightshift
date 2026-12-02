@@ -574,6 +574,9 @@ const planeFor = (
     attempt: async (body) => {
       await line("POST", "/attempt", { generation, ...body });
     },
+    revertAttempt: async (body) => {
+      await line("POST", "/revert-attempt", { generation, ...body });
+    },
     heartbeat: async (body: HeartbeatBody) =>
       HeartbeatResponseSchema.parse(await call("POST", routes.dispatchHeartbeat(scope), {}, body)),
     bundleUploadUrl: async (id) => {
