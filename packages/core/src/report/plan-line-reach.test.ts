@@ -246,6 +246,42 @@ describe("a plan run's report of the project's line", () => {
     expect(text).not.toContain("## Line `");
   });
 
+  const doorEntry = (f: Fixtures, digit: string, decision?: Record<string, unknown>) => ({
+    program: f.scope.programId,
+    upTo: sha(digit),
+    since: AT,
+    why: "held",
+    ...(decision === undefined ? {} : { decision }),
+  });
+
+  it("says a held run's head is waiting for a decision, naming the program branch", async () => {
+    const { report, text } = await render(
+      ["a"],
+      recordWith((f) => ({ door: [doorEntry(f, "a")] })),
+    );
+    const state = report.lineReach?.heads[0]?.states[0];
+    expect(state).toMatchObject({
+      kind: "waiting",
+      branch: "program/fixture",
+      why: "held",
+    });
+    expect(text).toContain("waiting for a decision");
+    expect(text).toContain(`\`${(state as { branch: string }).branch}\``);
+    expect(text).toContain("nightshift line accept");
+  });
+
+  it("says a discarded head was discarded, with the reason", async () => {
+    const { report, text } = await render(
+      ["a"],
+      recordWith((f) => ({
+        door: [doorEntry(f, "a", { kind: "discarded", by: "me", at: AT, reason: "not wanted" })],
+      })),
+    );
+    expect(report.lineReach?.heads[0]?.states.map((s) => s.kind)).toEqual(["discarded"]);
+    expect(text).toContain("discarded");
+    expect(text).toContain("not wanted");
+  });
+
   it("never says pull request", async () => {
     const { text } = await render(
       ["a", "b"],
