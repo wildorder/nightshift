@@ -131,6 +131,7 @@ interface Seed {
   readonly batch?: LineRecord["batch"];
   readonly held?: LineRecord["held"];
   readonly parked?: LineRecord["parked"];
+  readonly door?: LineRecord["door"];
 }
 
 /** The engine of a run, as the dispatch Lambda mints it. */
@@ -198,6 +199,7 @@ const seedLineRecords = async (w: World, seed: Seed = {}) => {
       ...(seed.held === undefined ? {} : { held: seed.held }),
       ...(seed.batch === undefined ? {} : { batch: seed.batch }),
       ...(seed.parked === undefined ? {} : { parked: seed.parked }),
+      ...(seed.door === undefined ? {} : { door: seed.door }),
     }),
   );
 };
@@ -227,6 +229,8 @@ describe("the line routes", () => {
       "line.push",
       "line.createBundleUploadUrl",
       "line.requeue",
+      "line.accept",
+      "line.discard",
     ]);
   });
 });
@@ -1462,4 +1466,95 @@ describe("retrying a line held by a refused push", () => {
       expect(published).toEqual([BRANCH]);
     },
   );
+});
+
+describe("the line's door (S-01)", () => {
+  const waiting = (w: World, upTo = SHA) => ({
+    program: w.f.scope.programId,
+    upTo,
+    since: NOW,
+    why: "held" as const,
+  });
+  const body = (w: World) => ({ program: w.f.scope.programId });
+
+  it("accept queues the door head, marks it accepted by the user, starts the run", async () => {
+    const w = await setup();
+    await seedLineRecords(w, { door: [waiting(w)] });
+    const response = await call(w, "POST", lineUrl(w, BRANCH, "/accept"), body(w));
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    const answer = response.body as { program: string; queued: unknown; run: string };
+    expect(answer.queued).toEqual({ program: w.f.scope.programId, upTo: SHA });
+    expect(answer.run.length).toBeGreaterThan(0);
+    const record = await w.stores.lines.get(w.f.scope.projectId, BRANCH);
+    expect(record?.queue.map((e) => [e.program, e.upTo])).toEqual([[w.f.scope.programId, SHA]]);
+    expect(record?.door?.[0]?.decision).toMatchObject({ kind: "accepted" });
+    const again = await call(w, "POST", lineUrl(w, BRANCH, "/accept"), body(w));
+    expect(again.status).toBe(409);
+  });
+
+  it("discard records who, when and why, touches nothing else, and a later accept succeeds", async () => {
+    const w = await setup();
+    await seedLineRecords(w, { door: [waiting(w)] });
+    const response = await call(w, "POST", lineUrl(w, BRANCH, "/discard"), {
+      ...body(w),
+      reason: "not wanted",
+    });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body).toMatchObject({
+      program: w.f.scope.programId,
+      upTo: SHA,
+      discarded: { reason: "not wanted", at: expect.any(String), by: expect.any(String) },
+    });
+    const record = await w.stores.lines.get(w.f.scope.projectId, BRANCH);
+    expect(record?.queue).toEqual([]);
+    expect(record?.door?.[0]?.decision).toMatchObject({ kind: "discarded", reason: "not wanted" });
+    const again = await call(w, "POST", lineUrl(w, BRANCH, "/discard"), {
+      ...body(w),
+      reason: "twice",
+    });
+    expect(again.status).toBe(409);
+    const accepted = await call(w, "POST", lineUrl(w, BRANCH, "/accept"), body(w));
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+  });
+
+  it("refuses an execution token, a program not at the door, and a program of another project", async () => {
+    const w = await setup();
+    const { me } = await seedLine(w, { door: [waiting(w)] });
+    for (const [tail, extra] of [
+      ["/accept", {}],
+      ["/discard", { reason: "r" }],
+    ] as const) {
+      const forbidden = await call(
+        w,
+        "POST",
+        lineUrl(w, BRANCH, tail),
+        { ...body(w), ...extra },
+        me,
+      );
+      expect(forbidden.status, tail).toBe(403);
+      const other = w.f.ids.next("prog") as ProgramId;
+      const unknown = await call(w, "POST", lineUrl(w, BRANCH, tail), { program: other, ...extra });
+      expect(unknown.status, tail).toBe(404);
+      expect(JSON.stringify(unknown.body)).toContain(other);
+    }
+    const lineProgram = lineProgramId(w.f.scope.projectId, BRANCH);
+    const notAtDoor = await call(w, "POST", lineUrl(w, BRANCH, "/accept"), {
+      program: lineProgram,
+    });
+    expect(notAtDoor.status).toBe(409);
+    expect(JSON.stringify(notAtDoor.body)).toContain("door");
+    const record = await w.stores.lines.get(w.f.scope.projectId, BRANCH);
+    expect(record?.queue).toEqual([]);
+    expect(record?.door?.[0]?.decision).toBeUndefined();
+  });
+
+  it("GET line names the programs at the door and their branches", async () => {
+    const w = await setup();
+    await seedLineRecords(w, { door: [waiting(w)] });
+    const response = await call(w, "GET", lineUrl(w));
+    expect(response.status).toBe(200);
+    const view = response.body as { programs: { program: string; branch: string }[] };
+    expect(view.programs.map((p) => p.program)).toEqual([w.f.scope.programId]);
+    expect(view.programs[0]?.branch).toEqual(expect.any(String));
+  });
 });
