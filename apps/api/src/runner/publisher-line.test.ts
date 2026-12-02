@@ -480,6 +480,58 @@ describe("publishLine", () => {
     );
   });
 
+  it("publishes a revert composition with no ranges, and the revert leaves the record", async () => {
+    const w = await world();
+    setRef(LINE_REF, base);
+    const head = commit(work, "r.txt", "revert\n", "revert");
+    w.bundles.set(`line/${head}.pack`, await packOf(work, head, base));
+    await w.stores.lines.update(w.f.scope.projectId, LINE, () =>
+      makeLineRecord(w.f, {
+        repositoryUrl: "https://github.com/wildorder/fixture",
+        push: cas(head, base),
+        landed: [{ program: w.f.scope.programId, upTo: base as CommitSha, at: NOW }],
+        reverts: [
+          {
+            revertId: "rv-1",
+            program: w.f.scope.programId,
+            kind: "revert",
+            by: "someone",
+            requestedAt: NOW,
+            reason: "bad",
+            upTo: base as CommitSha,
+            status: "settled",
+            compositionId: "comp-1",
+          },
+        ],
+        compositions: [
+          {
+            compositionId: "comp-1",
+            commit: head as CommitSha,
+            parent: base as CommitSha,
+            ranges: [],
+            revert: {
+              revertId: "rv-1",
+              program: w.f.scope.programId,
+              kind: "revert",
+              merges: [base as CommitSha],
+              by: "someone",
+              requestedAt: NOW,
+              reason: "bad",
+            },
+            verification: makeLineVerification(w.f),
+            composedAt: NOW,
+          },
+        ],
+      }),
+    );
+    expect(await publishLine(w.deps, { projectId: projectId(w), branch: LINE })).toBe("published");
+    const line = await w.stores.lines.get(projectId(w), LINE);
+    expect(line?.head).toBe(head);
+    expect(line?.compositions[0]?.pushed).toBeDefined();
+    expect(line?.landed ?? []).toEqual([]);
+    expect(line?.door?.[0]).toMatchObject({ why: "reverted", program: w.f.scope.programId });
+  });
+
   it("creates a missing line branch from ZERO_OID", async () => {
     const w = await world();
     const head = commit(work, "i.txt", "nine\n", "ninth");

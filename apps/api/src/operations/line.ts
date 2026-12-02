@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+  type CommitSha,
   calendarMonthOf,
   EventSchema,
   type EventType,
@@ -27,6 +28,10 @@ import {
   type LineRecord,
   LineRequeueBodySchema,
   type LineRequeueResponse,
+  LineRevertAttemptBodySchema,
+  LineRevertBodySchema,
+  type LineRevertResponse,
+  LineRevertResponseSchema,
   type LineSettleBody,
   LineSettleBodySchema,
   type LineSettledPayload,
@@ -56,8 +61,10 @@ import {
   parkedEntryOf,
   type RunScope,
   recordAttempt,
+  recordRevertAttempt,
   releaseRefusedPush,
   requestPush,
+  requestRevert,
   requeueParked,
   requireEffectivePolicy,
   settleBatch,
@@ -690,9 +697,20 @@ export const postLineRequeue: Handler = async (context) => {
   });
   if (released) await askPublisher(deps, target);
   const queued = new Set(before.queue.map((entry) => `${entry.program}:${entry.upTo}`));
-  const requeued = after.queue
-    .filter((entry) => !queued.has(`${entry.program}:${entry.upTo}`))
-    .map((entry) => ({ program: entry.program, upTo: entry.upTo }));
+  const requeuedReverts = new Set(
+    (before.reverts ?? []).filter((r) => r.status === "parked").map((r) => r.revertId),
+  );
+  const requeued = [
+    ...after.queue
+      .filter((entry) => !queued.has(`${entry.program}:${entry.upTo}`))
+      .map((entry) => ({ program: entry.program, upTo: entry.upTo })),
+    // A parked revert or return that went back to queued is named by its program.
+    ...(after.reverts ?? []).flatMap((r) =>
+      requeuedReverts.has(r.revertId) && r.status === "queued" && r.upTo !== undefined
+        ? [{ program: r.program, upTo: r.upTo }]
+        : [],
+    ),
+  ];
   const namingProgram =
     requeued[0]?.program ?? (released ? after.compositions.at(-1)?.ranges[0]?.program : undefined);
   const naming =
@@ -706,6 +724,27 @@ export const postLineRequeue: Handler = async (context) => {
     ...(released ? { released } : {}),
   };
   return { status: 200, body: response };
+};
+
+/**
+ * The newest head the program's runs published to the line's queue, from their
+ * dispatches: the evidence that stands for work from before `landed` existed.
+ */
+const publishedHeadOf = async (
+  deps: ApiDeps,
+  projectId: ProjectId,
+  programId: ProgramId,
+): Promise<CommitSha | undefined> => {
+  const runs = await readAll((cursor) =>
+    deps.stores.runs.listByProgram({ projectId, programId }, pageAt(cursor)),
+  );
+  const newest = [...runs].sort((a, b) => (a.runId < b.runId ? 1 : -1));
+  for (const run of newest) {
+    const dispatch = await deps.stores.dispatches.get({ projectId, programId, runId: run.runId });
+    const head = dispatch?.publication.lineQueuedUpTo;
+    if (head !== undefined) return head;
+  }
+  return undefined;
 };
 
 /** A person's decision at the door: the program must be one of the target project's. */
@@ -744,7 +783,10 @@ export const postLineAccept: Handler = async (context) => {
   const body = parseBody(LineAcceptBodySchema, request.body ?? {});
   const { contract, userId } = await doorDecision(context, target, body.program, "accept");
   const at = nowIso(deps.clock);
+  let returning = false;
   const after = await applyLineChange(deps, target, (latest) => {
+    const entry = (latest.door ?? []).find((e) => e.program === body.program);
+    returning = entry?.why === "reverted" && entry.revert?.returned === undefined;
     return acceptAtDoor(latest, body.program, userId, at);
   });
   const upTo = after.door?.find((entry) => entry.program === body.program)?.upTo;
@@ -753,6 +795,7 @@ export const postLineAccept: Handler = async (context) => {
     program: body.program,
     queued: { program: body.program, upTo: upTo as NonNullable<typeof upTo> },
     run,
+    ...(returning ? { returning } : {}),
   };
   return { status: 200, body: response };
 };
@@ -777,12 +820,53 @@ export const postLineDiscard: Handler = async (context) => {
 };
 
 /**
- * `POST …/line/revert?branch=` and `POST …/line/revert-attempt?branch=` (S-02):
- * the routes exist, and authorize names them, ahead of the handlers that apply
- * `requestRevert` and `recordRevertAttempt`; until then they answer 501.
+ * `POST …/line/revert?branch=` (S-02): a person takes a program's work off the
+ * line, with a reason. The request is recorded with who, when and why, and the
+ * line's run is started to take the work out; the answer is at once.
  */
-const revertNotServed: Handler = async () => {
-  throw new HttpError(501, "not_implemented", "reverting a program off the line is not served yet");
+export const postLineRevert: Handler = async (context) => {
+  const { deps, request, params } = context;
+  const target = targetOf(params);
+  const body = parseBody(LineRevertBodySchema, request.body);
+  const { contract, userId } = await doorDecision(context, target, body.program, "revert");
+  const evidence = await publishedHeadOf(deps, target.projectId, body.program);
+  const at = nowIso(deps.clock);
+  const ids = deps.ids ?? createUlidIdGenerator(deps.clock);
+  const revertId = ids.next("comp");
+  await applyLineChange(deps, target, (latest) =>
+    requestRevert(
+      latest,
+      {
+        program: body.program,
+        by: userId,
+        reason: body.reason,
+        revertId,
+        ...(evidence === undefined ? {} : { evidence: { upTo: evidence } }),
+      },
+      at,
+    ),
+  );
+  const run = await startLineRunFor(deps, target, contract);
+  const response: LineRevertResponse = {
+    program: body.program,
+    revertId,
+    requested: { by: userId, at, reason: body.reason },
+    run,
+  };
+  return { status: 200, body: LineRevertResponseSchema.parse(response) };
 };
-export const postLineRevert: Handler = revertNotServed;
-export const postLineRevertAttempt: Handler = revertNotServed;
+
+/** `POST …/line/revert-attempt?branch=`: a repair attempt the owner consumed on a revert or return. */
+export const postLineRevertAttempt: Handler = async (context) => {
+  const { deps, request, params } = context;
+  const target = targetOf(params);
+  refuseUser(context.principal, "write to the line");
+  const body = parseBody(LineRevertAttemptBodySchema, request.body);
+  const owner = await ownerOf(context, body.generation);
+  const at = nowIso(deps.clock);
+  const record = await applyLineChange(deps, target, (latest) =>
+    recordRevertAttempt(latest, body, owner, at),
+  );
+  const revert = (record.reverts ?? []).find((r) => r.revertId === body.revertId);
+  return { status: 200, body: { revert } };
+};

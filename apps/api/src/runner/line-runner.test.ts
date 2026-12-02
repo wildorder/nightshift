@@ -127,7 +127,7 @@ interface World {
   deps(): ProvisionDeps;
   reconcile(): Promise<Record<string, number>>;
   /** Another project of the same org with a line carrying queued work. */
-  addLine(options?: { work?: boolean }): Promise<Fixtures>;
+  addLine(options?: { work?: boolean; revert?: boolean }): Promise<Fixtures>;
 }
 
 const world = async (ceiling?: number): Promise<World> => {
@@ -201,7 +201,7 @@ const world = async (ceiling?: number): Promise<World> => {
         },
         askPublisher: async (r) => void asked.push(r),
       }),
-    addLine: async ({ work = true } = {}) => {
+    addLine: async ({ work = true, revert = false } = {}) => {
       const f = createFixtures();
       lineFixtures.push(f);
       await stores.projects.put(makeProject(f, { orgId }));
@@ -217,6 +217,29 @@ const world = async (ceiling?: number): Promise<World> => {
       );
       await stores.lines.update(f.scope.projectId, BRANCH, () =>
         makeLineRecord(f, {
+          ...(revert
+            ? {
+                landed: [
+                  {
+                    program: f.scope.programId,
+                    upTo: FIXTURE_COMMIT,
+                    at: new Date(START).toISOString(),
+                  },
+                ],
+                reverts: [
+                  {
+                    revertId: "rv-1",
+                    program: f.scope.programId,
+                    kind: "revert" as const,
+                    by: "someone",
+                    requestedAt: new Date(START).toISOString(),
+                    reason: "bad",
+                    upTo: FIXTURE_COMMIT,
+                    status: "queued" as const,
+                  },
+                ],
+              }
+            : {}),
           queue: work
             ? [
                 {
@@ -262,6 +285,14 @@ describe("reconcile: lines with work and the publisher", () => {
     expect(again["line-admit:live"]).toBe(1);
     expect(await lineRunsOf(w, f)).toHaveLength(1);
     expect(w.provisioned).toHaveLength(1);
+  });
+
+  it("gives a line with only a queued revert a run of its line program", async () => {
+    const w = await world();
+    const f = await w.addLine({ work: false, revert: true });
+    const counts = await w.reconcile();
+    expect(counts["line-admit:started"]).toBe(1);
+    expect(await lineRunsOf(w, f)).toHaveLength(1);
   });
 
   it("does not start a run for a line whose queue is empty", async () => {
