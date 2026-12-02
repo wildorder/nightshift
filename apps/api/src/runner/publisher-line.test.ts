@@ -116,7 +116,9 @@ interface World {
   readonly intend: (head: string, predecessor: string, pack: Uint8Array) => Promise<void>;
 }
 
-const world = async (options: { line?: boolean; remote?: GitRemote } = {}): Promise<World> => {
+const world = async (
+  options: { line?: boolean; hold?: boolean; remote?: GitRemote } = {},
+): Promise<World> => {
   setRef(PROGRAM_REF, base);
   setRef(LINE_REF, undefined);
   const stores = createInMemoryStores();
@@ -148,6 +150,7 @@ const world = async (options: { line?: boolean; remote?: GitRemote } = {}): Prom
         programBranch: "program/fixture",
       },
       ...(options.line === false ? {} : { line: { branch: LINE } }),
+      ...(options.hold === true ? { lineEntry: "hold" as const } : {}),
     }),
   );
   await stores.runs.put(makeRun(f, { status: "pending", location: "remote" }));
@@ -275,6 +278,88 @@ describe("queueing a published range on the line", () => {
     expect(await publishAll(w.deps, w.f.scope)).toEqual({ published: 1, nothing_pending: 1 });
     expect(await w.stores.lines.get(w.f.scope.projectId, LINE)).toBeUndefined();
     expect((await w.dispatch()).publication.lineOwed).toBeUndefined();
+    expect(w.started).toEqual([]);
+  });
+});
+
+describe("a program that holds at the line's door", () => {
+  const publishNext = async (w: World, file: string, previous: string): Promise<string> => {
+    const next = commit(work, file, `${file}\n`, file);
+    await w.intend(next, previous, await packOf(work, next, previous));
+    await publishAll(w.deps, w.f.scope);
+    return next;
+  };
+  const doorOf = async (w: World) =>
+    (await w.stores.lines.get(w.f.scope.projectId, LINE))?.door ?? [];
+  const lineProgram = (w: World) =>
+    w.stores.programContracts.get(w.f.scope.projectId, lineProgramId(w.f.scope.projectId, LINE));
+
+  it("is put at the door, queues nothing, starts no run, and makes the line program exist", async () => {
+    const w = await world({ hold: true });
+    expect(await lineProgram(w)).toBeUndefined();
+    const next = await publishNext(w, "h1.txt", base);
+    const line = await w.stores.lines.get(w.f.scope.projectId, LINE);
+    expect(line?.queue).toEqual([]);
+    expect(line?.door).toHaveLength(1);
+    expect(line?.door?.[0]).toMatchObject({ program: w.f.scope.programId, upTo: next });
+    expect(line?.door?.[0]?.since).toBe(NOW);
+    const after = await w.dispatch();
+    expect(after.publication.lineQueuedUpTo).toBe(next);
+    expect(lineQueueOwed(after)).toBe(false);
+    expect(w.started).toEqual([]);
+    expect((await lineProgram(w))?.kind).toBe("line");
+  });
+
+  it("moves the entry's head and keeps its since when published again", async () => {
+    const w = await world({ hold: true });
+    const first = await publishNext(w, "h2.txt", base);
+    const since = (await doorOf(w))[0]?.since;
+    const second = await publishNext(w, "h3.txt", first);
+    const door = await doorOf(w);
+    expect(door).toHaveLength(1);
+    expect(door[0]?.upTo).toBe(second);
+    expect(door[0]?.since).toBe(since);
+    expect((await w.stores.lines.get(w.f.scope.projectId, LINE))?.queue).toEqual([]);
+    expect(w.started).toEqual([]);
+  });
+
+  it("is queued and the line run started once accepted and published again", async () => {
+    const w = await world({ hold: true });
+    const first = await publishNext(w, "h4.txt", base);
+    await w.stores.lines.update(w.f.scope.projectId, LINE, (current) => {
+      if (current === undefined) throw new Error("no line");
+      return {
+        ...current,
+        door: (current.door ?? []).map((entry) => ({
+          ...entry,
+          decision: { kind: "accepted" as const, by: "u", at: NOW },
+        })),
+      };
+    });
+    const second = await publishNext(w, "h5.txt", first);
+    const line = await w.stores.lines.get(w.f.scope.projectId, LINE);
+    expect(line?.queue.map((entry) => entry.upTo)).toEqual([second]);
+    expect(w.started).toHaveLength(1);
+  });
+
+  it("stays discarded with its head refreshed, queuing nothing", async () => {
+    const w = await world({ hold: true });
+    const first = await publishNext(w, "h6.txt", base);
+    await w.stores.lines.update(w.f.scope.projectId, LINE, (current) => {
+      if (current === undefined) throw new Error("no line");
+      return {
+        ...current,
+        door: (current.door ?? []).map((entry) => ({
+          ...entry,
+          decision: { kind: "discarded" as const, by: "u", at: NOW, reason: "no" },
+        })),
+      };
+    });
+    const second = await publishNext(w, "h7.txt", first);
+    const line = await w.stores.lines.get(w.f.scope.projectId, LINE);
+    expect(line?.queue).toEqual([]);
+    expect(line?.door?.[0]?.upTo).toBe(second);
+    expect(line?.door?.[0]?.decision?.kind).toBe("discarded");
     expect(w.started).toEqual([]);
   });
 });
