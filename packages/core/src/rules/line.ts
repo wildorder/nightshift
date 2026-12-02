@@ -16,6 +16,7 @@ import type {
   LineAttemptBody,
   LineBatch,
   LineCompositionBody,
+  LineDoorEntry,
   LineParkBody,
   LinePushBody,
   LinePushStatus,
@@ -25,6 +26,7 @@ import type {
   LineResolver,
   LineSettleBody,
   LineWaitingReason,
+  ProgramContract,
   ProgramId,
   ProjectId,
   ProjectSelfStartedUsage,
@@ -88,7 +90,9 @@ export type LineRefusal =
   /** The write is from an owner generation the line has moved past. */
   | { readonly reason: "stale_generation"; readonly detail: string }
   /** P25, D-P25-05: there is no parked entry to send back. */
-  | { readonly reason: "nothing_parked"; readonly detail: string };
+  | { readonly reason: "nothing_parked"; readonly detail: string }
+  /** S-01: the program has no entry at the door, or not one in the state the decision needs. */
+  | { readonly reason: "not_at_door"; readonly detail: string };
 
 export type LineChange =
   | { readonly ok: true; readonly record: LineRecord }
@@ -163,6 +167,126 @@ export const appendQueueEntry = (
     },
     at,
   );
+};
+
+/** Whether the program holds at the line's door: it has a line and its contract says `hold`. */
+export const programHolds = (contract: Pick<ProgramContract, "line" | "lineEntry">): boolean =>
+  contract.line !== undefined && contract.lineEntry === "hold";
+
+/** The program's entry at the door, if it has one. */
+export const doorEntryOf = (record: LineRecord, program: ProgramId): LineDoorEntry | undefined =>
+  (record.door ?? []).find((entry) => entry.program === program);
+
+/** The entries at the door no one has decided yet. */
+export const waitingAtDoor = (record: LineRecord): readonly LineDoorEntry[] =>
+  (record.door ?? []).filter((entry) => entry.decision === undefined);
+
+/** The entries at the door a person has turned away. */
+export const discardedAtDoor = (record: LineRecord): readonly LineDoorEntry[] =>
+  (record.door ?? []).filter((entry) => entry.decision?.kind === "discarded");
+
+/** Replaces the program's entry at the door, or adds it. */
+const withDoorEntry = (record: LineRecord, entry: LineDoorEntry, at: string): LineRecord => ({
+  ...record,
+  door: [...(record.door ?? []).filter((e) => e.program !== entry.program), entry],
+  updatedAt: at,
+});
+
+/**
+ * Puts a program at the door with an undecided entry. An undecided entry is
+ * refreshed (its `since` kept, its `upTo` moved). With `why: "reverted"` any
+ * earlier entry, decided or not, is replaced by a fresh one since `at`.
+ */
+export const putAtDoor = (
+  record: LineRecord,
+  range: { readonly program: ProgramId; readonly upTo: CommitSha },
+  why: LineDoorEntry["why"],
+  at: string,
+): LineRecord => {
+  const existing = doorEntryOf(record, range.program);
+  const keep = existing !== undefined && existing.decision === undefined && why !== "reverted";
+  return withDoorEntry(
+    record,
+    {
+      program: range.program,
+      upTo: range.upTo,
+      since: keep ? existing.since : at,
+      why: keep ? existing.why : why,
+    },
+    at,
+  );
+};
+
+/**
+ * The publisher's one decision for a published range. An accepted program is
+ * queued and its entry refreshed; an undecided or discarded one only has its
+ * `upTo` refreshed (a discarded entry stays discarded); a program with no
+ * entry that holds goes to the door; any other is queued as it always was.
+ */
+export const enterLine = (
+  record: LineRecord,
+  range: { readonly program: ProgramId; readonly upTo: CommitSha },
+  holds: boolean,
+  at: string,
+): LineRecord => {
+  const entry = doorEntryOf(record, range.program);
+  if (entry === undefined) {
+    return holds ? putAtDoor(record, range, "held", at) : appendQueueEntry(record, range, at);
+  }
+  const refreshed = withDoorEntry(record, { ...entry, upTo: range.upTo }, at);
+  return entry.decision?.kind === "accepted" ? appendQueueEntry(refreshed, range, at) : refreshed;
+};
+
+/** A person lets the program at the door onto the line; a discarded entry may be accepted. */
+export const acceptAtDoor = (
+  record: LineRecord,
+  program: ProgramId,
+  by: string,
+  at: string,
+): LineChange => {
+  const entry = doorEntryOf(record, program);
+  if (entry === undefined || entry.decision?.kind === "accepted") {
+    return refuse({
+      reason: "not_at_door",
+      detail:
+        entry === undefined
+          ? `program ${program} is not at the line's door`
+          : `program ${program} is already accepted`,
+    });
+  }
+  const queued = appendQueueEntry(record, { program, upTo: entry.upTo }, at);
+  return {
+    ok: true,
+    record: withDoorEntry(queued, { ...entry, decision: { kind: "accepted", by, at } }, at),
+  };
+};
+
+/** A person turns away a program waiting at the door; the queue is untouched. */
+export const discardAtDoor = (
+  record: LineRecord,
+  program: ProgramId,
+  by: string,
+  reason: string,
+  at: string,
+): LineChange => {
+  const entry = doorEntryOf(record, program);
+  if (entry === undefined || entry.decision !== undefined) {
+    return refuse({
+      reason: "not_at_door",
+      detail:
+        entry === undefined
+          ? `program ${program} is not at the line's door`
+          : `program ${program} at the door is already decided`,
+    });
+  }
+  return {
+    ok: true,
+    record: withDoorEntry(
+      record,
+      { ...entry, decision: { kind: "discarded", by, at, reason } },
+      at,
+    ),
+  };
 };
 
 /** Whether a parked entry has been sent back to the queue. */
