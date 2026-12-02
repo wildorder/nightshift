@@ -131,9 +131,22 @@ budget parks its range. Every machine keeps its runner log as an artifact.
 A verification made on the line is never landing evidence for a program run.
 A protected line holds with its reason instead of looping.
 
+A program may instead wait at the line's door. Its contract's `lineEntry: "hold"`
+decides, or, when the contract states no `lineEntry`, the project's `line.entry`
+in nightshift.config.json; flow when neither says. A held program publishes its
+branch as usual but is not queued onto the line. `nightshift line accept` queues
+it, `nightshift line discard` leaves it off for good (its branch is kept), and
+only a person runs either. `nightshift line revert` asks the line's run to take
+a program's work back out of the line, as a new commit and never a force-push.
+Where that conflicts with later work, or the line's checks fail without it, a
+line repair job repairs the line so the revert completes, and the line run's
+report says what the repair changed. The reverted program then waits at the door
+like a held one, and `nightshift line accept` brings it back. The line holds
+only accepted work.
+
 `nightshift line status` prints the line record (and the promotion pull request
-when `line.promote` is set), then the line program's runs
-with their machines and spend. The Studio lists the line apart from plan
+when `line.promote` is set), then what waits at the
+door, then the line program's runs with their machines and spend. The Studio lists the line apart from plan
 programs; a line run's page and report read as compositions, parked ranges and
 repairs.
 
@@ -217,7 +230,9 @@ it, in this order:
    `nightshift land {id}` publishes every held landing from the run's stored
    bundles once the human has fixed it. No machine is needed and nothing is lost.
    Where the project has a line, relay where the run's work reached it (whole or
-   in part, and what is queued or parked); do not open a pull request.
+   in part, and what is queued or parked); do not open a pull request. For a
+   held program, relay that its work is waiting at the door, not on the line,
+   and that `nightshift line accept` queues it.
 2. Every **arbiter ruling**, before anything else: an agent decided a disputed
    finding, the work moved on because of it, and the human has the last word.
    Name the finding, the ruling and why, and say how to reverse it:
