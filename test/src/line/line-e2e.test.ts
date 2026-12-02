@@ -42,6 +42,7 @@ import {
   startGitHttpServer,
   startLocalControlPlane,
 } from "@nightshift/api/testing";
+import { describeLine } from "@nightshift/cli";
 import {
   DEFAULT_COMPUTE_CEILINGS,
   DEFAULT_EXAMINATION_POLICY,
@@ -64,6 +65,7 @@ import {
   createUlidIdGenerator,
   type Fixtures,
   type GitHubAppClient,
+  gatherReport,
   leaseLost,
   lineProgramId,
   makeDispatch,
@@ -76,6 +78,7 @@ import {
   nextUserId,
   nowIso,
   recordIntent,
+  renderReport,
   systemClock,
   transitionDispatch,
 } from "@nightshift/core";
@@ -1669,5 +1672,455 @@ describe("a line that promotes to the default branch", () => {
     // Nightshift merged nothing: main is the hotfix, and the line was not touched by it.
     expect(origin.refOf(`refs/heads/${DEFAULT_BRANCH}`)).toBe(hotfix);
     expect(origin.isAncestor(hotfix, third)).toBe(false);
+  });
+});
+
+// --- a program reverted off the line (S-02) -----------------------------------------------
+
+/** A person's call of a line operation, through the real handler. */
+const asPerson = async (method: "GET" | "POST", tail: string, body?: unknown, userId?: string) => {
+  const id = (userId ?? nextUserId(plane.programs.a)) as ReturnType<typeof nextUserId>;
+  await plane.stores.memberships.put(makeMembership(id, plane.orgId));
+  return handleRequest(plane.deps, {
+    method,
+    path: `/projects/${plane.projectId}/line${tail}`,
+    query: { branch: LINE },
+    body,
+    principal: { kind: "user", userId: id, activeOrg: plane.orgId },
+  });
+};
+
+const idOf = (name: "a" | "b") => plane.programs[name].scope.programId;
+
+const requestRevertOf = async (name: "a" | "b", reason = "it broke the build") => {
+  const response = await asPerson("POST", "/revert", { program: idOf(name), reason });
+  expect(response.status, JSON.stringify(response.body)).toBe(200);
+  return response.body as { revertId: string; requested: { by: string; reason: string } };
+};
+
+/** Resolves the conflict in shared.txt, taking `top` as its first line. */
+const settleSharedTop =
+  (top: string): RepairWorker =>
+  async ({ worktree }) => {
+    const file = join(worktree, "shared.txt");
+    if (!MARKERS.test(readFileSync(file, "utf8"))) throw new Error("shared.txt has no markers");
+    writeFileSync(
+      file,
+      [top, "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9"].join("\n").concat("\n"),
+    );
+    return "done";
+  };
+
+const subjectAt = (commit: string): string => git(origin.bare, "log", "-1", "--format=%s", commit);
+const parentsAt = (commit: string): string[] =>
+  git(origin.bare, "rev-list", "--parents", "-n", "1", commit).split(" ").slice(1);
+
+/** The line moved forward by one commit, a revert or a return, and nothing was ever rewritten. */
+const expectOneNewCommit = (before: string, subject: string, repaired = false): string => {
+  const head = origin.refOf(LINE_REF) as string;
+  expect(head).not.toBe(before);
+  expect(origin.isAncestor(before, head)).toBe(true);
+  const added = git(origin.bare, "rev-list", `${before}..${head}`).split("\n");
+  if (!repaired) {
+    expect(added).toHaveLength(1);
+    expect(subjectAt(head)).toBe(subject);
+  } else {
+    // A repaired revert is the revert commit and the repair's commit that resolves it.
+    expect(added).toHaveLength(2);
+    expect(parentsAt(head)).toEqual([added[1]]);
+    expect(subjectAt(added[1] as string)).toBe(subject);
+    expect(parentsAt(added[1] as string)).toEqual([before]);
+  }
+  // Every push the server took was a fast-forward of the one before.
+  const pushes = origin.linePushes;
+  for (let i = 1; i < pushes.length; i++) {
+    expect(origin.isAncestor(pushes[i - 1] as string, pushes[i] as string)).toBe(true);
+  }
+  expect(pushes.at(-1)).toBe(head);
+  return head;
+};
+
+const doorOf = async (name: "a" | "b") =>
+  (await plane.lineRecord()).door?.find((entry) => entry.program === idOf(name));
+
+/** Lands `a1` and `b1`, composes them, and answers the line's head. */
+const composeBoth = async (): Promise<string> => {
+  const { commits } = origin;
+  await plane.land("a", commits.a1, commits.base);
+  await plane.land("b", commits.b1, commits.base);
+  expect((await ownerFor(await plane.lineRun())).code).toBe(0);
+  return origin.refOf(LINE_REF) as string;
+};
+
+/** b1 is composed; then a's range, whose a2 conflicts with b1, is repaired onto the line. */
+const composeDependent = async (): Promise<void> => {
+  const { commits } = origin;
+  await plane.land("b", commits.b1, commits.base);
+  expect((await ownerFor(await plane.lineRun())).code).toBe(0);
+  await plane.land("a", commits.a1, commits.base);
+  await plane.land("a", commits.a2, commits.a1);
+  expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+};
+
+describe("a program reverted off the line", () => {
+  const programBranches = () => [
+    origin.refOf("refs/heads/program/a"),
+    origin.refOf("refs/heads/program/b"),
+  ];
+
+  it("takes an independent program off cleanly, records who and why, and queues none of its later work", async () => {
+    const { commits } = origin;
+    const before = await composeBoth();
+    const branches = programBranches();
+    expect(origin.show(before, "a.txt")).toBe("a");
+
+    const requested = await requestRevertOf("a", "it broke checkout");
+    const { code } = await ownerFor(await plane.latestLineRun());
+    expect(code).toBe(0);
+
+    const head = expectOneNewCommit(before, `Revert program ${idOf("a")} off the line`);
+    expect(parentsAt(head)).toEqual([before]);
+    expect(() => origin.show(head, "a.txt")).toThrow();
+    expect(origin.show(head, "b.txt")).toBe("b");
+    expect(programBranches()).toEqual(branches);
+
+    const record = await plane.lineRecord();
+    const composition = record.compositions.at(-1);
+    expect(composition?.commit).toBe(head);
+    expect(composition?.ranges).toEqual([]);
+    expect(composition?.verification.outcome).toBe("passed");
+    expect(composition?.repair).toBeUndefined();
+    expect(composition?.revert).toMatchObject({
+      revertId: requested.revertId,
+      program: idOf("a"),
+      kind: "revert",
+      by: requested.requested.by,
+      reason: "it broke checkout",
+    });
+    expect(composition?.pushed).toBeDefined();
+    expect(record.reverts ?? []).toEqual([]);
+    expect(record.push).toMatchObject({ head, status: "published" });
+    const door = await doorOf("a");
+    expect(door).toMatchObject({ why: "reverted", upTo: commits.a1 });
+    expect(door?.revert).toMatchObject({
+      commit: head,
+      parent: before,
+      reason: "it broke checkout",
+      by: requested.requested.by,
+    });
+    expect(door?.revert?.returned).toBeUndefined();
+
+    // A later publication of the reverted program waits at the door: nothing is queued.
+    const runs = (await plane.lineRuns()).length;
+    await plane.land("a", commits.a2, commits.a1);
+    const later = await plane.lineRecord();
+    expect(later.queue).toEqual([]);
+    expect(later.batch).toBeUndefined();
+    expect((await doorOf("a"))?.upTo).toBe(commits.a2);
+    expect(await plane.lineRuns()).toHaveLength(runs);
+    expect(origin.refOf(LINE_REF)).toBe(head);
+  });
+
+  it("repairs a revert that conflicts with later work, naming the other program it touched", async () => {
+    await composeDependent();
+    const before = origin.refOf(LINE_REF) as string;
+    expect(origin.show(before, "shared.txt")).toMatch(/^from a and b\n/);
+    const branches = programBranches();
+
+    const requested = await requestRevertOf("b", "b1 is wrong");
+    const second = await ownerFor(await plane.latestLineRun(), {
+      worker: settleSharedTop("from a"),
+    });
+    expect(second.code).toBe(0);
+    expect(second.repairs.objectives).toHaveLength(1);
+
+    const head = expectOneNewCommit(before, `Revert program ${idOf("b")} off the line`, true);
+    expect(() => origin.show(head, "b.txt")).toThrow();
+    expect(origin.show(head, "a.txt")).toBe("a");
+    expect(origin.show(head, "a2.txt")).toBe("a2");
+    expect(origin.show(head, "shared.txt")).toMatch(/^from a\n/);
+    expect(programBranches()).toEqual(branches);
+
+    const record = await plane.lineRecord();
+    const composition = record.compositions.at(-1);
+    expect(composition?.commit).toBe(head);
+    expect(composition?.repair).toBeDefined();
+    expect(composition?.verification.outcome).toBe("passed");
+    expect(composition?.revert?.revertId).toBe(requested.revertId);
+    const touched = composition?.revert?.touched ?? [];
+    expect(touched.map((entry) => entry.path)).toContain("shared.txt");
+    expect(touched.find((entry) => entry.path === "shared.txt")?.programs).toEqual([idOf("a")]);
+    expect((await doorOf("b"))?.revert).toMatchObject({
+      commit: head,
+      repair: composition?.repair,
+      touched,
+    });
+    expect((await doorOf("b"))?.why).toBe("reverted");
+  });
+
+  it("takes out both ranges of a program that has two on the line, newest first, in one commit", async () => {
+    const { commits } = origin;
+    await plane.land("a", commits.a1, commits.base);
+    await plane.land("b", commits.b1, commits.base);
+    expect((await ownerFor(await plane.lineRun())).code).toBe(0);
+    await plane.land("b", commits.b2, commits.b1);
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+    const before = origin.refOf(LINE_REF) as string;
+    expect(origin.show(before, "c.txt")).toBe("c");
+    const merges = git(origin.bare, "log", "--merges", "--format=%H %s", before)
+      .split("\n")
+      .filter((row) => row.includes(`Merge program ${idOf("b")}`))
+      .map((row) => row.split(" ")[0]);
+    expect(merges).toHaveLength(2);
+
+    await requestRevertOf("b");
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+
+    const head = expectOneNewCommit(before, `Revert program ${idOf("b")} off the line`);
+    for (const gone of ["b.txt", "c.txt"]) expect(() => origin.show(head, gone)).toThrow();
+    expect(origin.show(head, "a.txt")).toBe("a");
+    expect(origin.show(head, "shared.txt")).toMatch(/^l1\n/);
+    const entry = (await plane.lineRecord()).compositions.at(-1)?.revert;
+    expect(entry?.merges).toEqual(merges);
+  });
+
+  it("takes a range's repair out with the range", async () => {
+    const { commits } = origin;
+    await plane.land("a", commits.a1, commits.base);
+    await plane.land("b", commits.b1, commits.base);
+    expect((await ownerFor(await plane.lineRun())).code).toBe(0);
+    await plane.land("a", commits.a2, commits.a1);
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+    const before = origin.refOf(LINE_REF) as string;
+    const repaired = (await plane.lineRecord()).compositions.find((c) => c.repair !== undefined);
+    expect(repaired?.ranges.map((range) => range.upTo)).toEqual([commits.a2]);
+    expect(origin.show(before, "shared.txt")).toMatch(/^from a and b\n/);
+
+    await requestRevertOf("a");
+    const second = await ownerFor(await plane.latestLineRun(), {
+      worker: settleSharedTop("from b"),
+    });
+    expect(second.code).toBe(0);
+
+    const head = expectOneNewCommit(before, `Revert program ${idOf("a")} off the line`);
+    for (const gone of ["a.txt", "a2.txt"]) expect(() => origin.show(head, gone)).toThrow();
+    expect(origin.show(head, "b.txt")).toBe("b");
+    // Neither a's change nor the repair's resolution of it remains.
+    expect(origin.show(head, "shared.txt")).toMatch(/^from b\n/);
+    const entry = (await plane.lineRecord()).compositions.at(-1)?.revert;
+    expect(entry?.merges).toContain(repaired?.commit);
+  });
+
+  it("returns the work as one commit when the owner accepts it, and composes a newer head after it", async () => {
+    const { commits } = origin;
+    await plane.land("a", commits.a1, commits.base);
+    expect((await ownerFor(await plane.lineRun())).code).toBe(0);
+    await requestRevertOf("a");
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+    const reverted = origin.refOf(LINE_REF) as string;
+    expect(() => origin.show(reverted, "a.txt")).toThrow();
+
+    // First: accepted as it stands, the work returns as one commit.
+    const accepted = await asPerson("POST", "/accept", { program: idOf("a") });
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    expect(accepted.body).toMatchObject({ returning: true });
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+    const head = expectOneNewCommit(reverted, `Return program ${idOf("a")} to the line`);
+    expect(parentsAt(head)).toEqual([reverted]);
+    expect(origin.show(head, "a.txt")).toBe("a");
+    const record = await plane.lineRecord();
+    expect(record.compositions.at(-1)?.revert).toMatchObject({ kind: "return" });
+    expect(record.reverts ?? []).toEqual([]);
+    expect((await doorOf("a"))?.revert?.returned).toBeDefined();
+  });
+
+  it("composes a head published meanwhile after the return", async () => {
+    const { commits } = origin;
+    await plane.land("a", commits.a1, commits.base);
+    expect((await ownerFor(await plane.lineRun())).code).toBe(0);
+    await requestRevertOf("a");
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+    const reverted = origin.refOf(LINE_REF) as string;
+
+    await plane.land("a", commits.a2, commits.a1);
+    const branch = origin.refOf("refs/heads/program/a");
+    expect((await plane.lineRecord()).queue).toEqual([]);
+    const accepted = await asPerson("POST", "/accept", { program: idOf("a") });
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+
+    const head = origin.refOf(LINE_REF) as string;
+    expect(origin.isAncestor(reverted, head)).toBe(true);
+    expect(git(origin.bare, "rev-list", `${reverted}..${head}`).split("\n")).toHaveLength(3);
+    const [first, second] = parentsAt(head);
+    expect(subjectAt(first as string)).toBe(`Return program ${idOf("a")} to the line`);
+    expect(parentsAt(first as string)).toEqual([reverted]);
+    expect(second).toBe(commits.a2);
+    expect(origin.show(head, "a.txt")).toBe("a");
+    expect(origin.show(head, "a2.txt")).toBe("a2");
+    const composition = (await plane.lineRecord()).compositions.at(-1);
+    expect(composition?.commit).toBe(head);
+    expect(composition?.ranges).toMatchObject([{ program: idOf("a"), upTo: commits.a2 }]);
+    expect(composition?.revert?.kind).toBe("return");
+    expect(origin.refOf("refs/heads/program/a")).toBe(branch);
+  });
+
+  it("parks a revert whose repairs are spent, retries it on requeue, and does not respend a replaced owner's", async () => {
+    await composeDependent();
+    const before = origin.refOf(LINE_REF) as string;
+
+    const requested = await requestRevertOf("b");
+    const spent = await ownerFor(await plane.latestLineRun(), {
+      worker: async () => "I could not resolve it",
+    });
+    expect(spent.code).toBe(0);
+    expect(spent.repairs.objectives).toHaveLength(3);
+    expect(origin.refOf(LINE_REF)).toBe(before);
+    let record = await plane.lineRecord();
+    const request = (record.reverts ?? []).find((r) => r.revertId === requested.revertId);
+    expect(request).toMatchObject({ status: "parked", repairs: 3 });
+    expect(request?.parked?.reason).toContain("3 repairs were spent");
+    expect(request?.parked?.reason).toContain("I could not resolve it");
+    expect(record.parked.at(-1)?.revert?.revertId).toBe(requested.revertId);
+    expect(record.compositions.some((c) => c.revert !== undefined)).toBe(false);
+
+    const requeued = await asPerson("POST", "/requeue", { program: idOf("b") });
+    expect(requeued.status, JSON.stringify(requeued.body)).toBe(200);
+    record = await plane.lineRecord();
+    expect((record.reverts ?? []).find((r) => r.revertId === requested.revertId)).toMatchObject({
+      status: "queued",
+    });
+    expect((record.reverts ?? [])[0]?.repairs).toBeUndefined();
+
+    // The first owner of the retry loses its machine after charging one repair.
+    const first = await plane.latestLineRun();
+    const lost = await ownerFor(first, {
+      worker: settleSharedTop("from a"),
+      hooks: {
+        bundleUploadUrl: () => {
+          throw new Error("the machine was lost");
+        },
+      },
+    });
+    expect(lost.code).not.toBe(0);
+    expect(origin.refOf(LINE_REF)).toBe(before);
+    const held = (await plane.lineRecord()).reverts?.find((r) => r.revertId === requested.revertId);
+    expect(held).toMatchObject({ status: "taken", repairs: 1 });
+
+    const stale = (await plane.latestLineRun()).dispatch;
+    plane.clock.at += 20 * 60_000;
+    expect(leaseLost(stale, plane.clock.now())).toBe(true);
+    await plane.stores.dispatches.put(
+      beginReplacement(stale, "lease_lost", new Date(plane.clock.now()).toISOString()),
+    );
+    await plane.deps.dispatcher?.provision({
+      projectId: plane.projectId,
+      programId: lineProgramId(plane.projectId, LINE),
+      runId: first.runId as never,
+    });
+    const replacement = await plane.latestLineRun();
+    expect(replacement.dispatch.generation).toBe(2);
+    const resumed = await ownerFor(replacement, { worker: settleSharedTop("from a") });
+    expect(resumed.code).toBe(0);
+    // One more repair, not three: the replacement carried on from the one already charged.
+    expect(resumed.repairs.objectives).toHaveLength(1);
+    expectOneNewCommit(before, `Revert program ${idOf("b")} off the line`, true);
+    expect((await plane.lineRecord()).reverts ?? []).toEqual([]);
+    expect((await doorOf("b"))?.why).toBe("reverted");
+  });
+
+  it("refuses an execution token, a missing reason, and a program with nothing on the line", async () => {
+    const { commits } = origin;
+    await plane.land("a", commits.a1, commits.base);
+    expect((await ownerFor(await plane.lineRun())).code).toBe(0);
+    const before = await plane.lineRecord();
+
+    const run = await plane.latestLineRun();
+    const execution = await handleRequest(plane.deps, {
+      method: "POST",
+      path: `/projects/${plane.projectId}/line/revert`,
+      query: { branch: LINE },
+      body: { program: idOf("a"), reason: "no" },
+      principal: {
+        kind: "execution",
+        projectId: plane.projectId,
+        programId: lineProgramId(plane.projectId, LINE),
+        runId: run.runId,
+        agentId: run.dispatch.engineAgentId,
+        role: "engine",
+        generation: run.dispatch.generation,
+      } as never,
+    });
+    expect(execution.status).toBe(403);
+
+    const noReason = await asPerson("POST", "/revert", { program: idOf("a") });
+    expect(noReason.status).toBe(400);
+    const emptyReason = await asPerson("POST", "/revert", { program: idOf("a"), reason: "" });
+    expect(emptyReason.status).toBe(400);
+
+    const nothing = await asPerson("POST", "/revert", { program: idOf("b"), reason: "why not" });
+    expect(nothing.status).toBeGreaterThanOrEqual(400);
+    expect(nothing.status).toBeLessThan(500);
+    expect(JSON.stringify(nothing.body)).toContain("no work on the line");
+
+    const after = await plane.lineRecord();
+    expect(after.reverts ?? []).toEqual([]);
+    expect(after.updatedAt).toBe(before.updatedAt);
+    expect(origin.refOf(LINE_REF)).toBe(before.push?.head);
+  });
+});
+
+describe("what a revert says of itself", () => {
+  beforeAll(() => {
+    PROMOTE_TO = DEFAULT_BRANCH;
+  });
+  afterAll(() => {
+    PROMOTE_TO = undefined;
+  });
+
+  it("is in the promotion body, the line status text and the run report", async () => {
+    const promotion = plane.promotion;
+    if (promotion === undefined) throw new Error("no promotion stand-in");
+    await composeBoth();
+    const requested = await requestRevertOf("a", "it broke checkout");
+    expect((await ownerFor(await plane.latestLineRun())).code).toBe(0);
+    const head = origin.refOf(LINE_REF) as string;
+
+    // The pull request's body.
+    expect(promotion.pulls).toHaveLength(1);
+    const body = promotion.pulls[0]?.body ?? "";
+    expect(body).toContain(head);
+    expect(body).toContain("## Reverted off the line");
+    const section = body.slice(body.indexOf("## Reverted off the line"));
+    expect(section).toContain(idOf("a"));
+    expect(section).toContain("it broke checkout");
+    expect(section).toContain(requested.requested.by);
+    expect(body.slice(0, body.indexOf("## Reverted off the line"))).not.toContain(
+      `(\`${idOf("a")}\`)`,
+    );
+    expect(body).toContain(idOf("b"));
+
+    // `line status`.
+    const response = await asPerson("GET", "");
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    const text = describeLine(LineViewSchema.parse(response.body)).join("\n");
+    expect(text).toContain("program/a");
+    expect(text).toContain("reverted");
+    expect(text).toContain("it broke checkout");
+
+    // The run report of the run that did it.
+    const run = await plane.latestLineRun();
+    const scope = {
+      projectId: plane.projectId,
+      programId: lineProgramId(plane.projectId, LINE),
+      runId: run.runId as never,
+    };
+    plane.stores.materializeSequences?.();
+    const report = renderReport(await gatherReport(plane.stores, scope));
+    const reverts = report.slice(report.indexOf("## Reverts"));
+    expect(report).toContain("## Reverts");
+    expect(reverts).toContain(`Revert of program \`${idOf("a")}\``);
+    expect(reverts).toContain("verification pass");
+    expect(reverts).toContain(head.slice(0, 8));
   });
 });
