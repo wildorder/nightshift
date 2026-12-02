@@ -337,4 +337,66 @@ describe("a line run's report", () => {
     const missing = setup(f, ended, [], [chunk(0), chunk(2), marker]).stores;
     expect((await gatherReport(missing(makeLineRecord(f, {})), f.scope)).line?.parked).toEqual([]);
   });
+  it("sections each revert: commits taken out, verification, repair decision, touched files; and a parked revert", async () => {
+    const f = createFixtures();
+    const ended = makeRun(f, { status: "succeeded", startedAt: at(1000), endedAt: at(9000) });
+    const decisionId = f.ids.next("dec") as never;
+    const repairJob = makeJobContract(f, {
+      objective: "Repair the revert.",
+      repair: { cause: "line_conflict", gates: ["test"], decisionId },
+    });
+    const { stores } = setup(f, ended, [repairJob]);
+    const revert = (kind: "revert" | "return", program: string, over = {}) => ({
+      revertId: `rv_${program}`,
+      program,
+      kind,
+      merges: [sha("1"), sha("2")],
+      by: "usr_alice",
+      requestedAt: at(1500),
+      reason: "broke checkout",
+      ...over,
+    });
+    const prog = (c: string) => `prog_${c.repeat(26)}`.toUpperCase().replace("PROG", "prog");
+    const repaired = {
+      compositionId: "comp_rev1",
+      commit: sha("a"),
+      parent: sha("b"),
+      ranges: [],
+      revert: revert("revert", prog("1"), {
+        touched: [{ path: "src/a.ts", programs: [prog("2")] }],
+      }),
+      verification: makeLineVerification(f),
+      repair: { runId: ended.runId, jobContractId: repairJob.jobContractId },
+      composedAt: at(2000),
+    };
+    const plain = {
+      compositionId: "comp_rev2",
+      commit: sha("c"),
+      parent: sha("a"),
+      ranges: [],
+      revert: revert("revert", prog("3"), { merges: [sha("9")] }),
+      verification: makeLineVerification(f),
+      composedAt: at(3000),
+    };
+    const parked = {
+      compositionId: "comp_rev3",
+      ranges: [],
+      revert: revert("revert", prog("4")),
+      reason: "verification failed after repair",
+      parkedAt: at(4000),
+    };
+    const line = makeLineRecord(f, { compositions: [repaired, plain], parked: [parked] } as never);
+    const text = renderReport(await gatherReport(stores(line), f.scope));
+    const section = text.slice(text.indexOf("## Reverts"), text.indexOf("## Repairs"));
+    expect(section).toContain(`Revert of program \`${prog("1")}\``);
+    expect(section).toContain(`\`${sha("1").slice(0, 8)}\`, \`${sha("2").slice(0, 8)}\``);
+    expect(section).toContain("verification pass");
+    expect(section).toContain(`repaired by \`${repairJob.jobContractId}\``);
+    expect(section).toContain("decision not recorded");
+    expect(section).toContain(`\`src/a.ts\`: \`${prog("2")}\``);
+    expect(section).toContain("Repair: none needed");
+    expect(section).toContain("Parked at");
+    expect(section).toContain("verification failed after repair");
+    expect(section).toContain("`nightshift line requeue` retries it");
+  });
 });

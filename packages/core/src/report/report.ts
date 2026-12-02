@@ -43,6 +43,7 @@ import {
   type LineRange,
   type LineRecord,
   type LineRepairRef,
+  type LineRevertEntry,
   LineSettledPayloadSchema,
   lifecycleObservationsOf,
   type MeasurementSummary,
@@ -2913,6 +2914,82 @@ const renderRepairRef = (repair: LineRepairRef | undefined): string =>
 const rangeText = (range: LineRange): string =>
   `${range.program} ${range.from === undefined ? "" : `${range.from.slice(0, 8)}..`}${range.upTo.slice(0, 8)}`;
 
+/** What a composition or parked entry took: its ranges, or its revert or return. */
+const takenText = (entry: {
+  readonly ranges: readonly LineRange[];
+  readonly revert?: LineRevertEntry | undefined;
+}): string =>
+  entry.revert === undefined
+    ? entry.ranges.map(rangeText).join(", ")
+    : `${entry.revert.kind} of program ${entry.revert.program}`;
+
+const commitList = (commits: readonly string[]): string =>
+  commits.length === 0 ? "none" : commits.map((commit) => `\`${commit.slice(0, 8)}\``).join(", ");
+
+/** A section per revert or return composition, and per parked revert, in the run. */
+const renderLineReverts = (line: LineRunReport): string[] => {
+  const decisionOf = (ref: LineRepairRef): string => {
+    const repair = line.repairs.find((candidate) => candidate.jobContractId === ref.jobContractId);
+    const decided =
+      repair?.decision === undefined
+        ? "decision not recorded"
+        : `decided: ${repair.decision.choice.replace(/\s+/g, " ")}`;
+    return `repaired by \`${ref.jobContractId}\` (run \`${ref.runId}\`); ${decided}`;
+  };
+  const entryLines = (
+    revert: LineRevertEntry,
+    detail: readonly string[],
+    ref: LineRepairRef | undefined,
+  ): string[] => {
+    const lines = [
+      `### ${revert.kind === "revert" ? "Revert" : "Return"} of program \`${revert.program}\` (${revert.revertId})`,
+      "",
+      `- Asked by ${revert.by} at ${revert.requestedAt}${revert.reason === undefined ? "" : `: ${revert.reason.replace(/\s+/g, " ")}`}`,
+      `- ${revert.kind === "revert" ? "Commits taken out" : "Revert commit undone"}: ${commitList(revert.merges)}`,
+      ...detail.map((text) => `- ${text}`),
+      `- Repair: ${ref === undefined ? "none needed" : decisionOf(ref)}`,
+    ];
+    if (revert.touched !== undefined && revert.touched.length > 0) {
+      lines.push(
+        "- Files the repair changed, and the other programs whose merges last touched them:",
+      );
+      for (const file of revert.touched) {
+        lines.push(
+          `  - \`${file.path}\`: ${file.programs.length === 0 ? "no other program" : file.programs.map((id) => `\`${id}\``).join(", ")}`,
+        );
+      }
+    }
+    lines.push("");
+    return lines;
+  };
+  const composed = line.compositions.flatMap((c) =>
+    c.revert === undefined
+      ? []
+      : entryLines(
+          c.revert,
+          [
+            `Composed as \`${c.commit.slice(0, 8)}\` at ${c.composedAt}; verification ${c.verification.outcome}`,
+          ],
+          c.repair,
+        ),
+  );
+  const parked = line.parked.flatMap((p) =>
+    p.revert === undefined
+      ? []
+      : entryLines(
+          p.revert,
+          [
+            `Parked at ${p.parkedAt}: ${p.reason.replace(/\s+/g, " ")}`,
+            "Not on the line; `nightshift line requeue` retries it",
+            ...(p.verification === undefined ? [] : [`Verification ${p.verification.outcome}`]),
+          ],
+          p.repair,
+        ),
+  );
+  if (composed.length === 0 && parked.length === 0) return [];
+  return ["## Reverts", "", ...composed, ...parked];
+};
+
 const renderTail = (report: RunReport): string[] => [
   "## Usage",
   "",
@@ -2950,7 +3027,7 @@ const renderLineLead = (line: LineRunReport): string[] => [
         "Each parked range waits for `nightshift line requeue`.",
         "",
         ...line.parked.flatMap((p) => [
-          `- ${p.compositionId} at ${p.parkedAt}: ${p.ranges.map(rangeText).join(", ")}${renderRepairRef(p.repair)}`,
+          `- ${p.compositionId} at ${p.parkedAt}: ${takenText(p)}${renderRepairRef(p.repair)}`,
           `  Reason: ${p.reason}`,
         ]),
         "",
@@ -2962,10 +3039,11 @@ const renderLineLead = (line: LineRunReport): string[] => [
     : [
         ...line.compositions.map(
           (c) =>
-            `- \`${c.commit.slice(0, 8)}\` at ${c.composedAt} (${c.compositionId}): ${c.ranges.map(rangeText).join(", ")}; verification ${c.verification.outcome}${renderRepairRef(c.repair)}`,
+            `- \`${c.commit.slice(0, 8)}\` at ${c.composedAt} (${c.compositionId}): ${takenText(c)}; verification ${c.verification.outcome}${renderRepairRef(c.repair)}`,
         ),
         "",
       ]),
+  ...renderLineReverts(line),
   "## Repairs",
   "",
   ...(line.repairs.length === 0

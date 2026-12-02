@@ -7,6 +7,7 @@
 import {
   type LineComposition,
   type LineRecord,
+  type LineRepairRef,
   type LineWaiting,
   type ProgramId,
   ProgramIdSchema,
@@ -44,7 +45,8 @@ const WARNING_COMMITS = 10;
 const MAX_TEXT_CHARS = 300;
 /** The room each list of the body may take; the sum plus the fixed lines stays under the bound. */
 const WARNING_BUDGET = 6_000;
-const PROGRAMS_BUDGET = 24_000;
+const PROGRAMS_BUDGET = 22_000;
+const REVERTS_BUDGET = 8_000;
 const REPAIRS_BUDGET = 12_000;
 const VERIFICATION_BUDGET = 10_000;
 
@@ -114,16 +116,43 @@ export const divergedCommits = (
 };
 
 const MERGE_SUBJECT = /^Merge program (\S+) .* into the line$/;
+const REVERT_SUBJECT = /^Revert program (\S+) off the line$/;
+const RETURN_SUBJECT = /^Return program (\S+) to the line$/;
+
+/** A program taken off the line that the promotion's commits still concern, as the body says it. */
+export interface PromotionRevert {
+  readonly program: ProgramId;
+  /** Absent when only a commit subject names the revert and its facts are evicted. */
+  readonly by?: string;
+  readonly requestedAt?: string;
+  readonly reason?: string;
+  /** The commits taken out; absent when unknown (subject only). */
+  readonly merges?: readonly string[];
+  /** The revert's commit on the line; absent when unknown. */
+  readonly commit?: string;
+  /** The repair the revert needed; absent when none was, or when unknown (`known` false). */
+  readonly repair?: LineRepairRef;
+  /** False when nothing but a commit subject remains, so whether a repair ran is not recorded. */
+  readonly known: boolean;
+}
+
+interface PromotionWalk {
+  readonly programs: ProgramId[];
+  readonly reverts: PromotionRevert[];
+}
 
 /**
- * The programs on the line the target lacks, in the order the line took them:
- * every range program of each kept composition whose commit is in `ahead`, and
- * the programs only a commit's subject names (compositions beyond those kept).
+ * What the commits the target lacks say of the line, in the order the line
+ * took them: the programs it holds (every range program of each kept
+ * composition whose commit is in `ahead`, and the programs only a commit's
+ * subject names), minus those a revert took off and no return put back. The
+ * line record's door entries with an unreturned revert are durable and
+ * decide which programs are reverted even when their composition is evicted.
  */
-export const promotionPrograms = (
+const walkPromotion = (
   record: LineRecord,
   ahead: Pick<PromotionCompare, "commits">,
-): readonly ProgramId[] => {
+): PromotionWalk => {
   const byCommit = new Map<string, LineComposition>();
   for (const composition of record.compositions) byCommit.set(composition.commit, composition);
   const accounted = new Set<string>();
@@ -131,20 +160,88 @@ export const promotionPrograms = (
     for (const range of byCommit.get(sha)?.ranges ?? []) accounted.add(range.program);
   }
   const programs: ProgramId[] = [];
+  const reverts = new Map<ProgramId, PromotionRevert>();
   const add = (id: ProgramId): void => {
+    reverts.delete(id);
     if (!programs.includes(id)) programs.push(id);
+  };
+  const take = (id: ProgramId, revert: PromotionRevert): void => {
+    const at = programs.indexOf(id);
+    if (at !== -1) programs.splice(at, 1);
+    reverts.set(id, revert);
   };
   for (const { sha, subject } of ahead.commits) {
     const composition = byCommit.get(sha);
     if (composition !== undefined) {
+      const { revert } = composition;
+      if (revert?.kind === "revert") {
+        take(revert.program, {
+          program: revert.program,
+          by: revert.by,
+          requestedAt: revert.requestedAt,
+          ...(revert.reason === undefined ? {} : { reason: revert.reason }),
+          merges: revert.merges,
+          commit: composition.commit,
+          ...(composition.repair === undefined ? {} : { repair: composition.repair }),
+          known: true,
+        });
+      } else if (revert?.kind === "return") {
+        add(revert.program);
+      }
       for (const range of composition.ranges) add(range.program);
       continue;
     }
-    const parsed = ProgramIdSchema.safeParse(MERGE_SUBJECT.exec(subject)?.[1]);
-    if (parsed.success && !accounted.has(parsed.data)) add(parsed.data);
+    const merged = ProgramIdSchema.safeParse(MERGE_SUBJECT.exec(subject)?.[1]);
+    if (merged.success && !accounted.has(merged.data)) {
+      add(merged.data);
+      continue;
+    }
+    const reverted = ProgramIdSchema.safeParse(REVERT_SUBJECT.exec(subject)?.[1]);
+    if (reverted.success) {
+      take(reverted.data, { program: reverted.data, commit: sha, known: false });
+      continue;
+    }
+    const returned = ProgramIdSchema.safeParse(RETURN_SUBJECT.exec(subject)?.[1]);
+    if (returned.success) add(returned.data);
   }
-  return programs;
+  const aheadShas = new Set(ahead.commits.map((commit) => commit.sha));
+  for (const entry of record.door ?? []) {
+    const { revert } = entry;
+    if (entry.why !== "reverted" || revert === undefined || revert.returned !== undefined) continue;
+    const at = programs.indexOf(entry.program);
+    if (at !== -1) programs.splice(at, 1);
+    // A revert whose commit the target already holds changes nothing in this pull request.
+    if (!aheadShas.has(revert.commit) && ahead.commits.length > 0 && !reverts.has(entry.program)) {
+      continue;
+    }
+    reverts.set(entry.program, {
+      program: entry.program,
+      by: revert.by,
+      requestedAt: revert.requestedAt,
+      reason: revert.reason,
+      merges: revert.merges,
+      commit: revert.commit,
+      ...(revert.repair === undefined ? {} : { repair: revert.repair }),
+      known: true,
+    });
+  }
+  return { programs, reverts: [...reverts.values()] };
 };
+
+/**
+ * The programs on the line the target lacks, in the order the line took them;
+ * a program reverted off the line is not among them (see `promotionReverts`).
+ */
+export const promotionPrograms = (
+  record: LineRecord,
+  ahead: Pick<PromotionCompare, "commits">,
+): readonly ProgramId[] => walkPromotion(record, ahead).programs;
+
+/** The programs reverted off the line, not returned since, that this pull request concerns. */
+export const promotionReverts = (
+  record: LineRecord,
+  ahead: Pick<PromotionCompare, "commits">,
+): readonly PromotionRevert[] => walkPromotion(record, ahead).reverts;
 
 export const promotionTitle = (record: LineRecord, to: string): string =>
   `Promote ${record.branch} to ${to}`;
@@ -257,6 +354,36 @@ const repairLines = (
       return `- ${parts.join("; ")}`;
     });
 
+const revertLines = (
+  reverts: readonly PromotionRevert[],
+  aheadShas: ReadonlySet<string>,
+  to: string,
+  programs: ReadonlyMap<ProgramId, PromotionProgramFacts>,
+  repairs: ReadonlyMap<string, PromotionRepairFacts>,
+): string[] =>
+  reverts.map((revert) => {
+    const name = programs.get(revert.program)?.name;
+    const label =
+      name === undefined ? `\`${revert.program}\`` : `**${name}** (\`${revert.program}\`)`;
+    const asked =
+      revert.by === undefined
+        ? "who asked and why are no longer recorded"
+        : `asked by ${revert.by}${revert.requestedAt === undefined ? "" : ` at ${revert.requestedAt}`}${revert.reason === undefined ? "" : `: ${oneLine(revert.reason)}`}`;
+    const repair = !revert.known
+      ? "whether a repair was needed is no longer recorded"
+      : revert.repair === undefined
+        ? "no repair was needed"
+        : `a repair was needed (repair run ${revert.repair.runId}, job ${revert.repair.jobContractId}; ${repairDecisionWords(repairs.get(revert.repair.jobContractId))})`;
+    const merges = revert.merges;
+    const reach =
+      merges === undefined || merges.length === 0
+        ? `if its work is already on \`${to}\`, this pull request removes it from \`${to}\``
+        : merges.some((sha) => aheadShas.has(sha))
+          ? `its work never reached \`${to}\`, so this pull request does not add it`
+          : `its work is already on \`${to}\`; this pull request removes it from \`${to}\``;
+    return `- ${label}: reverted off the line, ${asked}; ${repair}; ${reach}.`;
+  });
+
 const verificationLines = (record: LineRecord): string[] => {
   const composition =
     record.compositions.find((candidate) => candidate.commit === record.head) ??
@@ -307,7 +434,7 @@ export const promotionBody = (input: PromotionBodyInput): string => {
   );
 
   const aheadShas = new Set(ahead.commits.map((commit) => commit.sha));
-  const ids = promotionPrograms(record, ahead);
+  const { programs: ids, reverts } = walkPromotion(record, ahead);
   out.push("## Programs", "");
   if (ids.length === 0) {
     out.push("No program is named by the commits the target lacks.");
@@ -331,6 +458,18 @@ export const promotionBody = (input: PromotionBodyInput): string => {
     out.push(
       "",
       `${unlisted} commit${unlisted === 1 ? "" : "s"} the line holds were not listed by GitHub, so programs they carry may be missing above.`,
+    );
+  }
+
+  if (reverts.length > 0) {
+    out.push(
+      "",
+      "## Reverted off the line",
+      "",
+      ...withinBudget(
+        revertLines(reverts, aheadShas, to, programs, input.repairs ?? new Map()),
+        REVERTS_BUDGET,
+      ),
     );
   }
 
