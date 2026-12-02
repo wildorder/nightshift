@@ -292,11 +292,7 @@ describe("nightshift line status", () => {
         projectId: PROJECT,
         contextDocs: [],
         verification: [{ id: "test", command: "npm test" }],
-        modelPolicy: {
-          allowedProviders: ["anthropic"],
-          allowedModels: [],
-          forbiddenModels: [],
-        },
+        modelPolicy: { allowedProviders: ["anthropic"], allowedModels: [], forbiddenModels: [] },
         delegationLimits: { maxDepth: 2, maxConcurrency: 2 },
         costPolicy: {},
       }),
@@ -338,11 +334,7 @@ describe("nightshift line requeue", () => {
         projectId: PROJECT,
         contextDocs: [],
         verification: [{ id: "test", command: "npm test" }],
-        modelPolicy: {
-          allowedProviders: ["anthropic"],
-          allowedModels: [],
-          forbiddenModels: [],
-        },
+        modelPolicy: { allowedProviders: ["anthropic"], allowedModels: [], forbiddenModels: [] },
         delegationLimits: { maxDepth: 2, maxConcurrency: 2 },
         costPolicy: {},
         line: { branch: "main" },
@@ -445,11 +437,7 @@ describe("nightshift land for the line program", () => {
         projectId: PROJECT,
         contextDocs: [],
         verification: [{ id: "test", command: "npm test" }],
-        modelPolicy: {
-          allowedProviders: ["anthropic"],
-          allowedModels: [],
-          forbiddenModels: [],
-        },
+        modelPolicy: { allowedProviders: ["anthropic"], allowedModels: [], forbiddenModels: [] },
         delegationLimits: { maxDepth: 2, maxConcurrency: 2 },
         costPolicy: {},
         line: { branch: "main" },
@@ -680,6 +668,12 @@ describe("nightshift line accept and discard", () => {
           queued: { program: ALPHA, upTo: sha("a") },
           run: "started",
         }),
+        door("revert", {
+          program: ALPHA,
+          revertId: "rev_1",
+          requested: { by: "user-1", at: AT, reason: "broke the build" },
+          run: "started",
+        }),
         door("discard", {
           program: ALPHA,
           upTo: sha("a"),
@@ -732,6 +726,37 @@ describe("nightshift line accept and discard", () => {
     });
   });
 
+  it("reverts by name with a reason and prints the request and the run's answer", async () => {
+    const { created, plane } = await prepare();
+    expect(
+      await runCli(created.environment, ["line", "revert", "alpha", "--reason", "broke the build"]),
+    ).toBe(0);
+    expect(plane.calls.at(-1)).toMatchObject({
+      method: "POST",
+      path: `/projects/${PROJECT}/line/revert`,
+      body: { program: ALPHA, reason: "broke the build" },
+    });
+    const out = created.out.join("\n");
+    expect(out).toContain(`by user-1 at ${AT}, because broke the build`);
+    expect(out).toContain("take the program's work off the line");
+    expect(out).toContain("the line's run: started");
+  });
+
+  it("refuses revert without --reason or without a program, sending nothing", async () => {
+    const { created, plane } = await prepare();
+    expect(await runCli(created.environment, ["line", "revert", ALPHA])).toBe(2);
+    expect(await runCli(created.environment, ["line", "revert", "--reason", "x"])).toBe(2);
+    expect(plane.calls).toEqual([]);
+  });
+
+  it("refuses revert of an unknown program with exit 1", async () => {
+    const { created, plane } = await prepare();
+    expect(await runCli(created.environment, ["line", "revert", "nobody", "--reason", "x"])).toBe(
+      1,
+    );
+    expect(plane.calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
   it("refuses an unknown program", async () => {
     const { created, plane } = await prepare();
     expect(await runCli(created.environment, ["line", "accept", "nobody"])).toBe(1);
@@ -774,5 +799,104 @@ describe("nightshift line accept and discard", () => {
     expect(await runCli(created.environment, ["line", "discard", ALPHA])).toBe(2);
     expect(await runCli(created.environment, ["line", "accept"])).toBe(2);
     expect(plane.calls).toEqual([]);
+  });
+});
+
+describe("nightshift line status reverts", () => {
+  const NOW = Date.parse("2026-10-27T13:00:00.000Z");
+  const request = (status: string, rest: object = {}) => ({
+    revertId: "rev_1",
+    program: ALPHA,
+    kind: "revert",
+    by: "user-1",
+    requestedAt: AT,
+    reason: "broke the build",
+    status,
+    ...rest,
+  });
+  const out = (record: object) => text(describeLine(view(record), [], NOW));
+
+  it("shows a revert queued", () => {
+    const o = out({ reverts: [request("queued")] });
+    expect(o).toContain("revert of nightshift/alpha queued");
+    expect(o).toContain("by user-1");
+    expect(o).toContain("because broke the build");
+  });
+
+  it("shows a revert in progress when taken or settled", () => {
+    expect(out({ reverts: [request("taken")] })).toContain(
+      "revert of nightshift/alpha in progress",
+    );
+    expect(out({ reverts: [request("settled")] })).toContain(
+      "revert of nightshift/alpha in progress",
+    );
+  });
+
+  it("shows a parked revert with its reason and how to retry", () => {
+    const o = out({
+      reverts: [request("parked", { parked: { reason: "conflicts", at: AT } })],
+    });
+    expect(o).toContain(
+      "revert of nightshift/alpha parked: conflicts (`nightshift line requeue nightshift/alpha` retries it)",
+    );
+  });
+
+  it("shows a return likewise", () => {
+    const o = out({
+      reverts: [{ ...request("queued"), kind: "return", reason: undefined }],
+    });
+    expect(o).toContain("return of nightshift/alpha queued");
+  });
+
+  it("shows a kept composition carrying a revert as done, with commits and repair", () => {
+    const composition = (repaired: boolean) => ({
+      commit: sha("c"),
+      ranges: [],
+      verification: verification(),
+      pushed: { at: AT },
+      revert: {
+        revertId: "rev_1",
+        program: ALPHA,
+        kind: "revert",
+        merges: [sha("1"), sha("2")],
+        by: "user-1",
+        requestedAt: AT,
+        reason: "broke the build",
+      },
+      ...(repaired ? { repair: { runId: RUN_A, jobContractId: "job_x" } } : {}),
+    });
+    expect(out({ compositions: [composition(false)] })).toContain(
+      "revert of nightshift/alpha done: 2 commits taken out, not repaired",
+    );
+    expect(out({ compositions: [composition(true)] })).toContain(
+      "revert of nightshift/alpha done: 2 commits taken out, repaired",
+    );
+  });
+
+  it("lists a reverted program at the door with who and why, and how to bring it back", () => {
+    const o = out({
+      door: [
+        {
+          program: ALPHA,
+          upTo: sha("d"),
+          since: AT,
+          why: "reverted",
+          revert: {
+            compositionId: "comp_1",
+            parent: sha("a"),
+            commit: sha("b"),
+            merges: [sha("1")],
+            by: "user-1",
+            requestedAt: AT,
+            reason: "broke the build",
+            at: AT,
+          },
+        },
+      ],
+    });
+    expect(o).toContain("door: 1 waiting for a decision");
+    expect(o).toContain("reverted by user-1");
+    expect(o).toContain("broke the build");
+    expect(o).toContain("`nightshift line accept` brings it back");
   });
 });
