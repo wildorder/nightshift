@@ -775,13 +775,17 @@ export const settleBatch = (
           settledRecord,
           taken.revertId,
           (request) => {
+            // The head the return composed: its range for the program, else the batch snapshot's.
+            const returnedUpTo =
+              composition?.ranges.filter((range) => range.program === request.program).at(-1)
+                ?.upTo ?? taken.upTo;
             if (composition !== undefined) {
               return {
                 ...request,
                 status: "settled",
                 compositionId: ids.compositionId ?? "",
-                ...(request.kind === "return" && (taken.upTo ?? request.upTo) !== undefined
-                  ? { composedUpTo: taken.upTo ?? request.upTo }
+                ...(request.kind === "return" && returnedUpTo !== undefined
+                  ? { composedUpTo: returnedUpTo }
                   : {}),
               };
             }
@@ -982,8 +986,32 @@ export const requestRevert = (
     door !== undefined &&
     ((door.revert !== undefined && door.revert.returned === undefined) ||
       (door.why === "held" && door.decision?.kind !== "accepted"));
+  // Evidence proves the program is on the line only when its head is pending nowhere.
+  const pendingPush = record.push?.status === "pending" ? record.push : undefined;
+  const pendingAnywhere =
+    [...record.queue, ...(record.batch?.entries ?? []), ...record.held].some(
+      (entry) => entry.program === program,
+    ) ||
+    record.parked.some(
+      (entry) =>
+        !isRequeued(record, entry.compositionId) &&
+        (entry.ranges.some((range) => range.program === program) ||
+          entry.revert?.program === program),
+    ) ||
+    (door !== undefined && (door.decision === undefined || door.decision.kind === "discarded")) ||
+    (pendingPush !== undefined &&
+      record.compositions.some(
+        (composition) =>
+          composition.commit === pendingPush.head &&
+          (composition.ranges.some((range) => range.program === program) ||
+            composition.revert?.program === program),
+      ));
   const evidenced =
-    landed === undefined && keptSays === undefined && input.evidence !== undefined && !doorOff;
+    landed === undefined &&
+    keptSays === undefined &&
+    input.evidence !== undefined &&
+    !doorOff &&
+    !pendingAnywhere;
   const on = landed !== undefined || keptSays?.on === true || evidenced;
   if (!on) {
     return refuse({
