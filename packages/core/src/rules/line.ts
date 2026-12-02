@@ -15,6 +15,7 @@ import type {
   DispatchStatus,
   LineAttemptBody,
   LineBatch,
+  LineComposition,
   LineCompositionBody,
   LineDoorEntry,
   LineParkBody,
@@ -24,6 +25,9 @@ import type {
   LineRange,
   LineRecord,
   LineResolver,
+  LineRevertAttemptBody,
+  LineRevertEntry,
+  LineRevertRequest,
   LineSettleBody,
   LineWaitingReason,
   ProgramContract,
@@ -92,7 +96,15 @@ export type LineRefusal =
   /** P25, D-P25-05: there is no parked entry to send back. */
   | { readonly reason: "nothing_parked"; readonly detail: string }
   /** S-01: the program has no entry at the door, or not one in the state the decision needs. */
-  | { readonly reason: "not_at_door"; readonly detail: string };
+  | { readonly reason: "not_at_door"; readonly detail: string }
+  /** S-02: the program has no work on the line to take off. */
+  | { readonly reason: "nothing_on_line"; readonly detail: string }
+  /** S-02: the program already has a revert or return request. */
+  | { readonly reason: "revert_pending"; readonly detail: string }
+  /** S-02: no request of that id is held by the line. */
+  | { readonly reason: "no_such_revert"; readonly detail: string }
+  /** S-02: a settlement of a revert batch does not carry that batch's revert, or another batch's carries one. */
+  | { readonly reason: "revert_mismatch"; readonly detail: string };
 
 export type LineChange =
   | { readonly ok: true; readonly record: LineRecord }
@@ -146,6 +158,66 @@ const alreadyTaken = (record: LineRecord, program: ProgramId, upTo: CommitSha): 
           record.push?.head === composition.commit)) &&
       composition.ranges.some((range) => sameRange(range, { program, upTo })),
   );
+
+/** The program's revert or return request, if it has one. */
+export const revertOf = (record: LineRecord, program: ProgramId): LineRevertRequest | undefined =>
+  (record.reverts ?? []).find((request) => request.program === program);
+
+/** Replaces the requests; an empty list leaves the field out, as a record that never had one. */
+const withReverts = (
+  record: LineRecord,
+  reverts: readonly LineRevertRequest[],
+  at: string,
+): LineRecord => {
+  const { reverts: _previous, ...rest } = record;
+  return { ...rest, ...(reverts.length === 0 ? {} : { reverts: [...reverts] }), updatedAt: at };
+};
+
+/** Replaces the request of `revertId` with `change(request)`, or drops it when `change` answers nothing. */
+const changeRequest = (
+  record: LineRecord,
+  revertId: string,
+  change: (request: LineRevertRequest) => LineRevertRequest | undefined,
+  at: string,
+): LineRecord => {
+  const reverts = (record.reverts ?? []).flatMap((request) => {
+    if (request.revertId !== revertId) return [request];
+    const next = change(request);
+    return next === undefined ? [] : [next];
+  });
+  return withReverts(record, reverts, at);
+};
+
+/** Records that the program's work is on the line up to `upTo`. */
+const setLanded = (
+  record: LineRecord,
+  program: ProgramId,
+  upTo: CommitSha,
+  at: string,
+): LineRecord => ({
+  ...record,
+  landed: [
+    ...(record.landed ?? []).filter((entry) => entry.program !== program),
+    { program, upTo, at },
+  ],
+});
+
+const clearLanded = (record: LineRecord, program: ProgramId): LineRecord => {
+  const { landed, ...rest } = record;
+  const kept = (landed ?? []).filter((entry) => entry.program !== program);
+  return kept.length === 0 && landed === undefined ? record : { ...rest, landed: kept };
+};
+
+/** The request a revert batch carries, as the record holds it now (its repairs charged since are seen). */
+const freshBatch = (record: LineRecord, batch: LineBatch): LineBatch => {
+  if (batch.revert === undefined) return batch;
+  const current = (record.reverts ?? []).find(
+    (request) => request.revertId === batch.revert?.revertId,
+  );
+  if (current === undefined) return batch;
+  const revert: LineRevertRequest = { ...current, status: "taken" };
+  return JSON.stringify(revert) === JSON.stringify(batch.revert) ? batch : { ...batch, revert };
+};
 
 /**
  * Queues a published range. The same program and head again is the same entry,
@@ -229,6 +301,13 @@ export const enterLine = (
   holds: boolean,
   at: string,
 ): LineRecord => {
+  // A program under revert or return queues nothing; the request learns its newest head.
+  const request = revertOf(record, range.program);
+  if (request !== undefined) {
+    return request.upTo === range.upTo
+      ? record
+      : changeRequest(record, request.revertId, (r) => ({ ...r, upTo: range.upTo }), at);
+  }
   const entry = doorEntryOf(record, range.program);
   if (entry === undefined) {
     return holds ? putAtDoor(record, range, "held", at) : appendQueueEntry(record, range, at);
@@ -243,6 +322,7 @@ export const acceptAtDoor = (
   program: ProgramId,
   by: string,
   at: string,
+  returnId?: string,
 ): LineChange => {
   const entry = doorEntryOf(record, program);
   if (entry === undefined || entry.decision?.kind === "accepted") {
@@ -254,7 +334,31 @@ export const acceptAtDoor = (
           : `program ${program} is already accepted`,
     });
   }
-  const queued = appendQueueEntry(record, { program, upTo: entry.upTo }, at);
+  const undone =
+    entry.why === "reverted" && entry.revert?.returned === undefined ? entry.revert : undefined;
+  // A reverted program comes back as a return of the revert, not as a range.
+  const queued =
+    undone === undefined
+      ? appendQueueEntry(record, { program, upTo: entry.upTo }, at)
+      : revertOf(record, program) !== undefined
+        ? record
+        : withReverts(
+            record,
+            [
+              ...(record.reverts ?? []),
+              {
+                revertId: returnId ?? `${undone.compositionId}-return`,
+                program,
+                kind: "return",
+                by,
+                requestedAt: at,
+                upTo: entry.upTo,
+                undo: { parent: undone.parent, commit: undone.commit },
+                status: "queued",
+              },
+            ],
+            at,
+          );
   return {
     ok: true,
     record: withDoorEntry(queued, { ...entry, decision: { kind: "accepted", by, at } }, at),
@@ -309,7 +413,9 @@ export const requeueParked = (
   const open = record.parked.filter(
     (entry) =>
       !isRequeued(record, entry.compositionId) &&
-      (pick.program === undefined || entry.ranges.some((range) => range.program === pick.program)),
+      (pick.program === undefined ||
+        entry.ranges.some((range) => range.program === pick.program) ||
+        entry.revert?.program === pick.program),
   );
   if (open.length === 0) {
     return refuse({
@@ -328,10 +434,17 @@ export const requeueParked = (
       queue.push({ program: range.program, upTo: range.upTo, enqueuedAt: at });
     }
   }
+  // A parked revert or return goes back to queued with a fresh budget.
+  const revertIds = new Set(open.flatMap((entry) => (entry.revert ? [entry.revert.revertId] : [])));
+  const reverts = (record.reverts ?? []).map((request) => {
+    if (!revertIds.has(request.revertId) || request.status !== "parked") return request;
+    const { repairs: _repairs, lastWords: _words, parked: _parked, ...rest } = request;
+    return { ...rest, status: "queued" as const };
+  });
   return {
     ok: true,
     record: {
-      ...record,
+      ...(record.reverts === undefined ? record : withReverts(record, reverts, at)),
       queue,
       requeued: [
         ...(record.requeued ?? []),
@@ -365,13 +478,14 @@ const releaseHeld = (record: LineRecord, pick: (entry: LineQueueEntry) => boolea
  * the queue waits behind it.
  */
 export const takeBatch = (
-  record: LineRecord,
+  input: LineRecord,
   owner: LineOwnerArg,
   ids: { readonly batchId: string },
   at: string,
   release: readonly Pick<LineQueueEntry, "program" | "upTo">[] = [],
 ): { readonly record: LineRecord; readonly batch?: LineBatch } => {
   const generation = generationOf(owner);
+  const record = absorbIntoReverts(input, at);
   // A newer owner has no reservations, so everything held returns; otherwise only what was named.
   const replaced =
     record.held.length > 0 &&
@@ -395,12 +509,39 @@ export const takeBatch = (
       record.batch.generation === generation &&
       (typeof owner === "number" || holdsBatch(record.batch, owner))
     ) {
-      return { record, batch: record.batch };
+      const batch = freshBatch(record, record.batch);
+      return batch === record.batch
+        ? { record, batch }
+        : { record: { ...record, batch, updatedAt: at }, batch };
     }
     // A newer owner takes back the batch the plane already fenced the old one out of.
-    const { runId: _previous, ...held } = record.batch;
+    const { runId: _previous, ...held } = freshBatch(record, record.batch);
     const batch: LineBatch = { ...held, generation, ...ownedBy };
     return { record: { ...record, batch, updatedAt: at }, batch };
+  }
+  // A revert or return is a batch of its own, taken before the queue unless a repair of its program is held.
+  const due = (record.reverts ?? []).find(
+    (request) =>
+      request.status === "queued" &&
+      !record.held.some((entry) => entry.program === request.program),
+  );
+  if (due !== undefined) {
+    const revert: LineRevertRequest = { ...due, status: "taken" };
+    const batch: LineBatch = {
+      batchId: ids.batchId,
+      entries: [],
+      revert,
+      takenAt: at,
+      generation,
+      ...ownedBy,
+    };
+    return {
+      record: {
+        ...changeRequest(record, due.revertId, () => revert, at),
+        batch,
+      },
+      batch,
+    };
   }
   if (record.queue.length === 0) return { record };
   const batch: LineBatch = {
@@ -420,6 +561,37 @@ export const takeBatch = (
   };
 };
 
+/**
+ * Moves every queue entry of a program being reverted into its request: the
+ * entry leaves the queue and its `upTo` becomes the request's when the entry was
+ * enqueued at or after the request. However an entry got to the queue (a release
+ * of held entries, a rejected push's requeue), a range of a program under revert
+ * is never batched.
+ */
+const absorbIntoReverts = (record: LineRecord, at: string): LineRecord => {
+  const reverting = new Set(
+    (record.reverts ?? []).filter((r) => r.kind === "revert").map((r) => r.program),
+  );
+  if (!record.queue.some((entry) => reverting.has(entry.program))) return record;
+  const absorbed = record.queue.filter((entry) => reverting.has(entry.program));
+  const reverts = (record.reverts ?? []).map((request) => {
+    if (request.kind !== "revert") return request;
+    const newest = absorbed
+      .filter((entry) => entry.program === request.program)
+      .reduce<LineQueueEntry | undefined>(
+        (best, entry) => (best === undefined || entry.enqueuedAt >= best.enqueuedAt ? entry : best),
+        undefined,
+      );
+    return newest !== undefined && newest.enqueuedAt >= request.requestedAt
+      ? { ...request, upTo: newest.upTo }
+      : request;
+  });
+  return {
+    ...withReverts(record, reverts, at),
+    queue: record.queue.filter((entry) => !reverting.has(entry.program)),
+  };
+};
+
 const staleBatch = (record: LineRecord, batchId: string): LineRefusal | undefined =>
   record.batch?.batchId === batchId
     ? undefined
@@ -430,6 +602,30 @@ const staleBatch = (record: LineRecord, batchId: string): LineRefusal | undefine
             ? `the line holds no batch; ${batchId} was settled or never taken`
             : `the line holds batch ${record.batch.batchId}, not ${batchId}`,
       };
+
+/** A revert batch settles with its own revert, in its one composition or its one parked entry; no other batch carries one. */
+const revertMismatch = (record: LineRecord, body: LineSettleBody): LineRefusal | undefined => {
+  const taken = record.batch?.revert;
+  const carried = [body.composition?.revert, ...body.parked.map((entry) => entry.revert)].filter(
+    (revert): revert is LineRevertEntry => revert !== undefined,
+  );
+  if (taken === undefined) {
+    return carried.length === 0
+      ? undefined
+      : {
+          reason: "revert_mismatch",
+          detail: `batch ${record.batch?.batchId ?? body.batchId} holds no revert, but the settlement carries one`,
+        };
+  }
+  const own = body.composition !== undefined ? body.composition.revert : body.parked[0]?.revert;
+  const count = body.composition !== undefined ? 1 : body.parked.length;
+  return own?.revertId === taken.revertId && count === 1 && carried.length === 1
+    ? undefined
+    : {
+        reason: "revert_mismatch",
+        detail: `batch ${record.batch?.batchId ?? body.batchId} holds revert ${taken.revertId}, and its settlement must be one composition or one parked entry carrying it`,
+      };
+};
 
 const resolverOver = (resolver: LineResolver | undefined): LineRefusal | undefined =>
   resolver !== undefined && resolver.attempts > LINE_RESOLVER_ATTEMPTS
@@ -479,6 +675,7 @@ export const composeBatch = (
             commit: body.commit,
             parent: body.parent,
             ranges: body.ranges,
+            ...(body.revert === undefined ? {} : { revert: body.revert }),
             verification: body.verification,
             ...(body.resolver === undefined ? {} : { resolver: body.resolver }),
             ...(body.repair === undefined ? {} : { repair: body.repair }),
@@ -512,6 +709,7 @@ export const parkBatch = (
           {
             compositionId,
             ranges: body.ranges,
+            ...(body.revert === undefined ? {} : { revert: body.revert }),
             reason: body.reason,
             ...(body.commit === undefined ? {} : { commit: body.commit }),
             ...(body.verification === undefined ? {} : { verification: body.verification }),
@@ -561,12 +759,41 @@ export const settleBatch = (
           detail: `a push to ${pending.head.slice(0, 12)} is still pending`,
         } as const)
       : undefined) ??
+    revertMismatch(record, body) ??
     notInBatch(record, body.held ?? []) ??
     resolverOver(body.composition?.resolver) ??
     body.parked.map((entry) => resolverOver(entry.resolver)).find((r) => r !== undefined);
   if (refusal !== undefined) return refuse(refusal);
-  const { batch: _settled, ...rest } = record;
+  const { batch: _settled, ...settledRecord } = record;
   const composition = body.composition;
+  // A revert batch settles its request: composed (its push pending) or parked.
+  const taken = record.batch?.revert;
+  const rest =
+    taken === undefined
+      ? settledRecord
+      : changeRequest(
+          settledRecord,
+          taken.revertId,
+          (request) => {
+            if (composition !== undefined) {
+              return {
+                ...request,
+                status: "settled",
+                compositionId: ids.compositionId ?? "",
+                ...(request.kind === "return" && (taken.upTo ?? request.upTo) !== undefined
+                  ? { composedUpTo: taken.upTo ?? request.upTo }
+                  : {}),
+              };
+            }
+            const entry = body.parked[0];
+            return {
+              ...request,
+              status: "parked",
+              parked: { reason: entry?.reason ?? "parked", at },
+            };
+          },
+          at,
+        );
   const heldNow = (body.held ?? []).reduce<LineQueueEntry[]>(
     (all, entry) => {
       const at = all.findIndex((have) => sameRange(have, entry));
@@ -672,6 +899,133 @@ export const recordAttempt = (
 };
 
 /**
+ * Records a repair attempt the owner has consumed on the revert or return it
+ * holds, with the words of the repair that failed before it. Repairs never go
+ * down. Refused for an owner that does not hold the batch, and for a request the
+ * line does not have or that is not the one taken.
+ */
+export const recordRevertAttempt = (
+  record: LineRecord,
+  body: Pick<LineRevertAttemptBody, "revertId" | "repairs" | "lastWords">,
+  owner: LineOwnerArg,
+  at: string,
+): LineChange => {
+  const request = (record.reverts ?? []).find((r) => r.revertId === body.revertId);
+  if (request === undefined) {
+    return refuse({
+      reason: "no_such_revert",
+      detail: `the line has no revert request ${body.revertId}`,
+    });
+  }
+  if (record.batch?.revert?.revertId !== body.revertId) {
+    return refuse({
+      reason: "not_held",
+      detail: `revert request ${body.revertId} is not the one the line holds a batch for`,
+    });
+  }
+  const stale = notHolder(owner, record.batch);
+  if (stale !== undefined) return refuse(stale);
+  const { lastWords: _old, ...rest } = request;
+  const next: LineRevertRequest = {
+    ...rest,
+    repairs: Math.max(request.repairs ?? 0, body.repairs),
+    ...(body.lastWords === undefined ? {} : { lastWords: body.lastWords }),
+  };
+  const changed = changeRequest(record, body.revertId, () => next, at);
+  return { ok: true, record: { ...changed, batch: freshBatch(changed, record.batch) } };
+};
+
+/**
+ * A person asks to take a program's work off the line. The program is on the
+ * line when `landed` names it; or a kept pushed composition names it (in its
+ * ranges, or as a return) with no newer kept revert of it; or, for work from
+ * before `landed` existed whose compositions were evicted, the caller's
+ * `evidence` (its newest published head) stands, unless the door says the
+ * program is off (a revert not returned, or held and never accepted).
+ * Its queue entries are taken into the request, which is queued as a batch of
+ * its own.
+ */
+export const requestRevert = (
+  record: LineRecord,
+  input: {
+    readonly program: ProgramId;
+    readonly by: string;
+    readonly reason: string;
+    readonly revertId: string;
+    readonly evidence?: { readonly upTo: CommitSha } | undefined;
+  },
+  at: string,
+): LineChange => {
+  const { program } = input;
+  if (revertOf(record, program) !== undefined) {
+    return refuse({
+      reason: "revert_pending",
+      detail: `program ${program} already has a revert or return in flight`,
+    });
+  }
+  const landed = (record.landed ?? []).find((entry) => entry.program === program);
+  // The newest kept pushed composition that says anything of the program.
+  const keptSays = record.compositions
+    .filter((composition) => composition.pushed !== undefined)
+    .reduce<{ on: boolean; upTo?: CommitSha } | undefined>((says, composition) => {
+      if (composition.revert?.program === program) {
+        return {
+          on: composition.revert.kind !== "revert",
+          ...(says?.upTo === undefined ? {} : { upTo: says.upTo }),
+        };
+      }
+      const range = composition.ranges.filter((r) => r.program === program).at(-1);
+      return range === undefined ? says : { on: true, upTo: range.upTo };
+    }, undefined);
+  const door = doorEntryOf(record, program);
+  const doorOff =
+    door !== undefined &&
+    ((door.revert !== undefined && door.revert.returned === undefined) ||
+      (door.why === "held" && door.decision?.kind !== "accepted"));
+  const evidenced =
+    landed === undefined && keptSays === undefined && input.evidence !== undefined && !doorOff;
+  const on = landed !== undefined || keptSays?.on === true || evidenced;
+  if (!on) {
+    return refuse({
+      reason: "nothing_on_line",
+      detail: `program ${program} has no work on the line to take off`,
+    });
+  }
+  // The newest published head known: the queue and the work in flight, else what landed.
+  const inFlight = [...record.queue, ...(record.batch?.entries ?? []), ...record.held].filter(
+    (entry) => entry.program === program,
+  );
+  const newestQueued = inFlight.reduce<LineQueueEntry | undefined>(
+    (best, entry) => (best === undefined || entry.enqueuedAt >= best.enqueuedAt ? entry : best),
+    undefined,
+  );
+  const upTo = newestQueued?.upTo ?? landed?.upTo ?? keptSays?.upTo ?? input.evidence?.upTo;
+  if (upTo === undefined) {
+    return refuse({
+      reason: "nothing_on_line",
+      detail: `program ${program} has no published head on the line to take off`,
+    });
+  }
+  const request: LineRevertRequest = {
+    revertId: input.revertId,
+    program,
+    kind: "revert",
+    by: input.by,
+    requestedAt: at,
+    reason: input.reason,
+    upTo,
+    status: "queued",
+  };
+  return {
+    ok: true,
+    record: {
+      ...withReverts(record, [...(record.reverts ?? []), request], at),
+      queue: record.queue.filter((entry) => entry.program !== program),
+    },
+  };
+};
+
+/**
  * Asks the publisher to move the line. The same head again is the same request;
  * a second head while one is pending is refused, because the line moves one
  * compare-and-swap at a time. A request resolved already is replaced.
@@ -709,6 +1063,82 @@ const refusalDetail = (branch: string, status: LinePushStatus, detail: string | 
   `Allow the Nightshift GitHub App to bypass the branch protection of ${branch}` +
   (detail === undefined ? "" : `. ${detail}`) +
   `; then run \`nightshift line requeue --all\` or \`nightshift land\` for the line program to try the push once more`;
+
+/**
+ * What a published composition does to the record besides marking it pushed.
+ * Ranges land their programs; a revert takes its program off the line and puts
+ * it at the door with the revert's durable facts and its newest head; a return
+ * lands it again, and queues a head published while it was composed.
+ */
+const landOnPublish = (
+  record: LineRecord,
+  composition: LineComposition,
+  at: string,
+): LineRecord => {
+  const entry = composition.revert;
+  if (entry === undefined) {
+    return composition.ranges.reduce(
+      (next, range) => setLanded(next, range.program, range.upTo, at),
+      record,
+    );
+  }
+  const request = (record.reverts ?? []).find((r) => r.revertId === entry.revertId);
+  const without = changeRequest(record, entry.revertId, () => undefined, at);
+  if (entry.kind === "revert") {
+    const upTo =
+      request?.upTo ??
+      (record.landed ?? []).find((l) => l.program === entry.program)?.upTo ??
+      doorEntryOf(record, entry.program)?.upTo ??
+      entry.merges[0];
+    if (upTo === undefined) return clearLanded(without, entry.program);
+    const door = putAtDoor(
+      clearLanded(without, entry.program),
+      { program: entry.program, upTo },
+      "reverted",
+      at,
+    );
+    const fresh = doorEntryOf(door, entry.program);
+    if (fresh === undefined) return door;
+    return withDoorEntry(
+      door,
+      {
+        ...fresh,
+        revert: {
+          compositionId: composition.compositionId,
+          parent: composition.parent,
+          commit: composition.commit,
+          merges: entry.merges,
+          by: entry.by,
+          requestedAt: entry.requestedAt,
+          reason: entry.reason ?? request?.reason ?? "reverted",
+          ...(composition.repair === undefined ? {} : { repair: composition.repair }),
+          ...(entry.touched === undefined ? {} : { touched: entry.touched }),
+          at,
+        },
+      },
+      at,
+    );
+  }
+  // A return: the program is on the line again, up to the head it composed.
+  const composedUpTo = request?.composedUpTo ?? request?.upTo;
+  const door = doorEntryOf(without, entry.program);
+  let next =
+    composedUpTo === undefined ? without : setLanded(without, entry.program, composedUpTo, at);
+  if (door?.revert !== undefined) {
+    next = withDoorEntry(
+      next,
+      {
+        ...door,
+        ...(request?.upTo === undefined ? {} : { upTo: request.upTo }),
+        revert: { ...door.revert, returned: at },
+      },
+      at,
+    );
+  }
+  return request?.upTo !== undefined && request.upTo !== composedUpTo
+    ? appendQueueEntry(next, { program: entry.program, upTo: request.upTo }, at)
+    : next;
+};
 
 /**
  * The publisher's word on the push for `head`. `published` moves the line's
@@ -754,7 +1184,28 @@ export const resolvePush = (
             })),
           ...record.queue,
         ];
-  const { waiting: previous, ...unwaiting } = record;
+  let next: LineRecord = { ...record, queue: requeued };
+  const publishing =
+    status === "published"
+      ? record.compositions.find(
+          (composition) => composition.commit === head && composition.pushed === undefined,
+        )
+      : undefined;
+  if (publishing !== undefined) next = landOnPublish(next, publishing, at);
+  // A rejected push puts the request back to queued, its repairs kept.
+  if (unpushed?.revert !== undefined) {
+    const lost = unpushed.revert.revertId;
+    next = changeRequest(
+      next,
+      lost,
+      (request) => {
+        const { compositionId: _id, composedUpTo: _up, ...rest } = request;
+        return { ...rest, status: "queued" };
+      },
+      at,
+    );
+  }
+  const { waiting: previous, ...unwaiting } = next;
   // A refusal holds the line; any other outcome clears the refusal it was held by, so a requeue is never held.
   const waiting = refused
     ? {
@@ -771,7 +1222,6 @@ export const resolvePush = (
       ...unwaiting,
       ...(waiting === undefined ? {} : { waiting }),
       ...(status === "published" ? { head } : {}),
-      queue: requeued,
       push: {
         ...settled,
         status,
@@ -797,6 +1247,7 @@ export const lineHasWork = (record: LineRecord): boolean =>
   (record.queue.length > 0 ||
     record.held.length > 0 ||
     record.batch !== undefined ||
+    (record.reverts ?? []).some((r) => r.status === "queued" || r.status === "taken") ||
     record.push?.status === "pending");
 
 /**

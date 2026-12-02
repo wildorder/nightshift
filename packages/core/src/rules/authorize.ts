@@ -158,6 +158,9 @@ export type Operation =
   | "line.requeue"
   | "line.accept"
   | "line.discard"
+  // S-02: a person reverts a program off the line; the line's owner charges the repair attempts it spends.
+  | "line.revert"
+  | "line.revert_attempt"
   // Publication of the program branch (D-P10-22).
   | "publication.request"
   // A strand's branch, as it moves (A-60).
@@ -368,6 +371,8 @@ export const EXECUTION_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "line.requeue": "forbidden",
   "line.accept": "forbidden",
   "line.discard": "forbidden",
+  "line.revert": "forbidden",
+  "line.revert_attempt": "forbidden",
   "publication.request": "forbidden",
   "publication.strand": "forbidden",
   "publication.list": "forbidden",
@@ -525,6 +530,8 @@ export const ORCHESTRATOR_ACCESS: Readonly<Record<Operation, ExecutionAccess>> =
   "line.requeue": "forbidden",
   "line.accept": "forbidden",
   "line.discard": "forbidden",
+  "line.revert": "forbidden",
+  "line.revert_attempt": "forbidden",
   "publication.request": "forbidden",
   "publication.strand": "forbidden",
   "publication.list": "forbidden",
@@ -714,6 +721,8 @@ export const ENGINE_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "line.requeue": "forbidden",
   "line.accept": "forbidden",
   "line.discard": "forbidden",
+  "line.revert": "forbidden",
+  "line.revert_attempt": "own_project_line",
   "publication.request": "own_run",
   "publication.strand": "own_run",
   "publication.list": "own_program",

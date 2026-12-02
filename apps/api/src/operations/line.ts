@@ -775,3 +775,14 @@ export const postLineDiscard: Handler = async (context) => {
   };
   return { status: 200, body: response };
 };
+
+/**
+ * `POST …/line/revert?branch=` and `POST …/line/revert-attempt?branch=` (S-02):
+ * the routes exist, and authorize names them, ahead of the handlers that apply
+ * `requestRevert` and `recordRevertAttempt`; until then they answer 501.
+ */
+const revertNotServed: Handler = async () => {
+  throw new HttpError(501, "not_implemented", "reverting a program off the line is not served yet");
+};
+export const postLineRevert: Handler = revertNotServed;
+export const postLineRevertAttempt: Handler = revertNotServed;

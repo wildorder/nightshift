@@ -34,8 +34,10 @@ import {
   programHolds,
   putAtDoor,
   recordAttempt,
+  recordRevertAttempt,
   releaseRefusedPush,
   requestPush,
+  requestRevert,
   requeueParked,
   resolvePush,
   settleBatch,
@@ -1139,5 +1141,630 @@ describe("the line's door (S-01)", () => {
   it("an accepted program entered with the same head queues nothing twice", () => {
     const accepted = okRecord(acceptAtDoor(held(), P1, "a", T1));
     expect(enterLine(accepted, { program: P1, upTo: A }, false, T2).queue).toHaveLength(1);
+  });
+});
+
+describe("reverting a program off the line (S-02)", () => {
+  const D = "d".repeat(40);
+  const E = "e".repeat(40);
+  const T1 = "2026-10-27T12:00:00.000Z";
+  const T2 = "2026-10-27T13:00:00.000Z";
+  const T3 = "2026-10-27T14:00:00.000Z";
+  const T4 = "2026-10-27T15:00:00.000Z";
+
+  const ok = (change: ReturnType<typeof requestRevert>): LineRecord => {
+    if (!change.ok) throw new Error(`refused: ${change.reason}`);
+    return change.record;
+  };
+  const landedRecord = (extra: Record<string, unknown> = {}): LineRecord =>
+    empty().landed === undefined
+      ? makeLineRecord(f, { landed: [{ program: P1, upTo: A, at: AT }], ...extra })
+      : empty();
+  const revertEntry = (revertId: string, extra: Record<string, unknown> = {}) => ({
+    revertId,
+    program: P1,
+    kind: "revert" as const,
+    merges: [A],
+    by: "ada",
+    requestedAt: T1,
+    reason: "broke the build",
+    ...extra,
+  });
+  /** Takes the one revert batch and settles it with a composition and its push. */
+  const composeRevert = (record: LineRecord, revertId = "rev-1", entry = revertEntry(revertId)) => {
+    const taken = takeBatch(record, 1, { batchId: "batch-r" }, T2);
+    if (taken.batch === undefined) throw new Error("expected a revert batch");
+    const body = {
+      batchId: "batch-r",
+      composition: {
+        commit: D,
+        parent: C,
+        ranges: [],
+        revert: entry,
+        verification: makeLineVerification(f),
+      },
+      push: { head: D, expectedPredecessor: C, bundleKey: "k" },
+      parked: [],
+    };
+    const settled = settleBatch(
+      taken.record,
+      body as never,
+      { compositionId: "comp-r", parkedIds: [] },
+      1,
+      T2,
+    );
+    if (!settled.ok) throw new Error(`refused: ${settled.reason}`);
+    return settled.record;
+  };
+
+  describe("requestRevert", () => {
+    it("takes a program on the line (landed), queues a request and removes its queue entries", () => {
+      const base = appendQueueEntry(landedRecord(), { program: P1, upTo: B }, T1);
+      const next = ok(
+        requestRevert(base, { program: P1, by: "ada", reason: "bad", revertId: "rev-1" }, T2),
+      );
+      expect(next.queue).toEqual([]);
+      expect(next.reverts).toEqual([
+        {
+          revertId: "rev-1",
+          program: P1,
+          kind: "revert",
+          by: "ada",
+          requestedAt: T2,
+          reason: "bad",
+          upTo: B,
+          status: "queued",
+        },
+      ]);
+      expect(lineHasWork(next)).toBe(true);
+    });
+
+    it("uses landed's upTo when nothing of the program is queued, even after its compositions were evicted", () => {
+      const next = ok(
+        requestRevert(landedRecord(), { program: P1, by: "ada", reason: "x", revertId: "r" }, T1),
+      );
+      expect(next.reverts?.[0]?.upTo).toBe(A);
+    });
+
+    it("keeps other programs' queue entries", () => {
+      const base = appendQueueEntry(landedRecord(), { program: P2, upTo: B }, T1);
+      const next = ok(
+        requestRevert(base, { program: P1, by: "ada", reason: "x", revertId: "r" }, T2),
+      );
+      expect(next.queue.map((e) => e.program)).toEqual([P2]);
+    });
+
+    it("accepts a kept pushed composition naming the program, but not one with a newer kept revert", () => {
+      const pushed = {
+        compositionId: "c1",
+        commit: C,
+        parent: A,
+        ranges: [{ program: P1, upTo: B }],
+        verification: makeLineVerification(f),
+        composedAt: AT,
+        pushed: { at: AT },
+      };
+      const on = makeLineRecord(f, { compositions: [pushed] });
+      expect(
+        ok(requestRevert(on, { program: P1, by: "a", reason: "x", revertId: "r" }, T1)).reverts?.[0]
+          ?.upTo,
+      ).toBe(B);
+      const off = makeLineRecord(f, {
+        compositions: [
+          pushed,
+          {
+            ...pushed,
+            compositionId: "c2",
+            commit: D,
+            parent: C,
+            ranges: [],
+            revert: revertEntry("old"),
+          },
+        ],
+      });
+      const refused = requestRevert(off, { program: P1, by: "a", reason: "x", revertId: "r" }, T1);
+      expect(refused).toMatchObject({ ok: false, reason: "nothing_on_line" });
+      const back = makeLineRecord(f, {
+        compositions: [
+          ...off.compositions,
+          {
+            ...pushed,
+            compositionId: "c3",
+            commit: E,
+            parent: D,
+            ranges: [],
+            revert: revertEntry("ret", { kind: "return" }),
+          },
+        ],
+      });
+      expect(requestRevert(back, { program: P1, by: "a", reason: "x", revertId: "r" }, T1).ok).toBe(
+        true,
+      );
+    });
+
+    it("accepts a pre-landed record with its compositions evicted on evidence, and refuses without", () => {
+      const bare = empty();
+      const input = { program: P1, by: "ada", reason: "x", revertId: "r" };
+      expect(requestRevert(bare, input, T1)).toMatchObject({
+        ok: false,
+        reason: "nothing_on_line",
+      });
+      const accepted = requestRevert(bare, { ...input, evidence: { upTo: B } }, T1);
+      expect(ok(accepted).reverts?.[0]?.upTo).toBe(B);
+    });
+
+    it("does not let evidence override a door that says the program is off", () => {
+      const evidence = { upTo: B };
+      const input = { program: P1, by: "ada", reason: "x", revertId: "r", evidence };
+      const held = putAtDoor(empty(), { program: P1, upTo: B }, "held", AT);
+      expect(requestRevert(held, input, T1)).toMatchObject({
+        ok: false,
+        reason: "nothing_on_line",
+      });
+      const accepted = ok(acceptAtDoor(held, P1, "ada", T1));
+      expect(requestRevert(accepted, input, T2).ok).toBe(true);
+      const reverted = {
+        ...putAtDoor(empty(), { program: P1, upTo: B }, "reverted", AT),
+      };
+      const withRevert = {
+        ...reverted,
+        door: reverted.door?.map((e) => ({
+          ...e,
+          revert: {
+            compositionId: "c",
+            parent: A,
+            commit: B,
+            merges: [A],
+            by: "ada",
+            requestedAt: AT,
+            reason: "x",
+            at: AT,
+          },
+        })),
+      } as LineRecord;
+      expect(requestRevert(withRevert, input, T1)).toMatchObject({
+        ok: false,
+        reason: "nothing_on_line",
+      });
+    });
+
+    it("refuses a second request while one exists, of either kind", () => {
+      const once = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1),
+      );
+      expect(
+        requestRevert(once, { program: P1, by: "a", reason: "x", revertId: "r2" }, T2),
+      ).toMatchObject({
+        ok: false,
+        reason: "revert_pending",
+      });
+    });
+  });
+
+  describe("takeBatch", () => {
+    it("hands the request out first as a batch of its own, and marks it taken", () => {
+      const requested = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1),
+      );
+      const withQueue = appendQueueEntry(requested, { program: P2, upTo: B }, T1);
+      const taken = takeBatch(withQueue, 1, { batchId: "b1" }, T2);
+      expect(taken.batch?.entries).toEqual([]);
+      expect(taken.batch?.revert).toMatchObject({ revertId: "r", status: "taken", upTo: A });
+      expect(taken.record.reverts?.[0]?.status).toBe("taken");
+      expect(taken.record.queue.map((e) => e.program)).toEqual([P2]);
+      // The queue waits behind it.
+      expect(takeBatch(taken.record, 1, { batchId: "b2" }, T3).batch?.batchId).toBe("b1");
+    });
+
+    it("does not hand it out while a repair of its program is held", () => {
+      const requested = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1),
+      );
+      const held = { ...requested, held: [{ program: P1, upTo: B, enqueuedAt: AT }], heldBy: 1 };
+      expect(takeBatch(held, 1, { batchId: "b1" }, T2).batch).toBeUndefined();
+    });
+
+    it("absorbs a held range released by an owner replacement; it is never batched", () => {
+      const requested = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1),
+      );
+      const held = {
+        ...requested,
+        held: [{ program: P1, upTo: B, enqueuedAt: T2, repairs: 1 }],
+        heldBy: 1,
+      };
+      const first = takeBatch(held, 2, { batchId: "b1" }, T3);
+      expect(first.batch?.revert?.revertId).toBe("r");
+      expect(first.record.queue).toEqual([]);
+      expect(first.record.held).toEqual([]);
+      expect(first.record.reverts?.[0]?.upTo).toBe(B);
+    });
+
+    it("absorbs entries that reach the queue by an explicit release, and with no batch to give", () => {
+      const requested = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1),
+      );
+      const taken = takeBatch(requested, 1, { batchId: "b1" }, T2);
+      const leaked = { ...taken.record, queue: [{ program: P1, upTo: B, enqueuedAt: T3 }] };
+      const next = takeBatch(leaked, 1, { batchId: "b2" }, T4);
+      expect(next.record.queue).toEqual([]);
+      expect(next.record.reverts?.[0]?.upTo).toBe(B);
+      expect(next.batch?.batchId).toBe("b1");
+    });
+
+    it("hands a held revert batch back with the request as it now is (repairs charged since)", () => {
+      const requested = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1),
+      );
+      const taken = takeBatch(
+        requested,
+        { runId: "run_a" as never, generation: 1 },
+        { batchId: "b1" },
+        T2,
+      );
+      const charged = recordRevertAttempt(
+        taken.record,
+        { revertId: "r", repairs: 2, lastWords: "no" },
+        { runId: "run_a" as never, generation: 1 },
+        T3,
+      );
+      if (!charged.ok) throw new Error(charged.reason);
+      const again = takeBatch(
+        charged.record,
+        { runId: "run_b" as never, generation: 2 },
+        { batchId: "b2" },
+        T4,
+      );
+      expect(again.batch?.batchId).toBe("b1");
+      expect(again.batch?.generation).toBe(2);
+      expect(again.batch?.revert).toMatchObject({ repairs: 2, lastWords: "no", status: "taken" });
+    });
+  });
+
+  describe("recordRevertAttempt", () => {
+    const taken = () =>
+      takeBatch(
+        ok(requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1)),
+        1,
+        { batchId: "b1" },
+        T2,
+      ).record;
+
+    it("charges the attempt and never gives budget back", () => {
+      const one = recordRevertAttempt(taken(), { revertId: "r", repairs: 2 }, 1, T3);
+      if (!one.ok) throw new Error(one.reason);
+      const back = recordRevertAttempt(
+        one.record,
+        { revertId: "r", repairs: 1, lastWords: "w" },
+        1,
+        T4,
+      );
+      if (!back.ok) throw new Error(back.reason);
+      expect(back.record.reverts?.[0]).toMatchObject({ repairs: 2, lastWords: "w" });
+    });
+
+    it("refuses a non-holder and an unknown revertId", () => {
+      const owner = { runId: "run_a" as never, generation: 1 };
+      const held = takeBatch(
+        ok(requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1)),
+        owner,
+        { batchId: "b1" },
+        T2,
+      ).record;
+      expect(
+        recordRevertAttempt(
+          held,
+          { revertId: "r", repairs: 1 },
+          { runId: "run_b" as never, generation: 1 },
+          T3,
+        ),
+      ).toMatchObject({ ok: false, reason: "stale_generation" });
+      expect(recordRevertAttempt(taken(), { revertId: "zzz", repairs: 1 }, 1, T3)).toMatchObject({
+        ok: false,
+        reason: "no_such_revert",
+      });
+    });
+  });
+
+  describe("settleBatch", () => {
+    it("keeps the request through settle, marked settled with its composition", () => {
+      const settled = composeRevert(
+        ok(
+          requestRevert(
+            landedRecord(),
+            { program: P1, by: "a", reason: "x", revertId: "rev-1" },
+            T1,
+          ),
+        ),
+      );
+      expect(settled.batch).toBeUndefined();
+      expect(settled.reverts?.[0]).toMatchObject({ status: "settled", compositionId: "comp-r" });
+      expect(settled.compositions.at(-1)?.revert?.revertId).toBe("rev-1");
+      expect(settled.push).toMatchObject({ head: D, status: "pending" });
+    });
+
+    it("refuses a settlement that does not carry the batch's revert", () => {
+      const requested = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "rev-1" }, T1),
+      );
+      const taken = takeBatch(requested, 1, { batchId: "b" }, T2).record;
+      const body = (revert: unknown) =>
+        ({
+          batchId: "b",
+          composition: {
+            commit: D,
+            parent: C,
+            ranges: [{ program: P1, upTo: A }],
+            ...(revert === undefined ? {} : { revert }),
+            verification: makeLineVerification(f),
+          },
+          push: { head: D, expectedPredecessor: C, bundleKey: "k" },
+          parked: [],
+        }) as never;
+      const ids = { compositionId: "c", parkedIds: [] };
+      expect(settleBatch(taken, body(undefined), ids, 1, T3)).toMatchObject({
+        ok: false,
+        reason: "revert_mismatch",
+      });
+      expect(settleBatch(taken, body(revertEntry("other")), ids, 1, T3)).toMatchObject({
+        ok: false,
+        reason: "revert_mismatch",
+      });
+      // And a range batch cannot carry a revert.
+      const rangeBatch = takeBatch(queued(), 1, { batchId: "b" }, T2).record;
+      expect(settleBatch(rangeBatch, body(revertEntry("x")), ids, 1, T3)).toMatchObject({
+        ok: false,
+        reason: "revert_mismatch",
+      });
+    });
+
+    it("parks the request with its reason and repairs kept", () => {
+      const requested = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "rev-1" }, T1),
+      );
+      const taken = takeBatch(requested, 1, { batchId: "b" }, T2).record;
+      const charged = recordRevertAttempt(taken, { revertId: "rev-1", repairs: 3 }, 1, T2);
+      if (!charged.ok) throw new Error(charged.reason);
+      const settled = settleBatch(
+        charged.record,
+        {
+          batchId: "b",
+          parked: [{ ranges: [], revert: revertEntry("rev-1"), reason: "conflicts" }],
+        } as never,
+        { parkedIds: ["b-p0"] },
+        1,
+        T3,
+      );
+      if (!settled.ok) throw new Error(settled.reason);
+      expect(settled.record.reverts?.[0]).toMatchObject({
+        status: "parked",
+        repairs: 3,
+        parked: { reason: "conflicts", at: T3 },
+      });
+      expect(settled.record.parked[0]?.revert?.revertId).toBe("rev-1");
+      expect(lineHasWork(settled.record)).toBe(false);
+
+      // requeueParked sends it back to queued with a fresh budget.
+      const requeued = requeueParked(settled.record, {}, "ada", T4);
+      if (!requeued.ok) throw new Error(requeued.reason);
+      const { reverts } = requeued.record;
+      expect(reverts?.[0]).toMatchObject({ status: "queued" });
+      expect(reverts?.[0]?.repairs).toBeUndefined();
+      expect(reverts?.[0]?.parked).toBeUndefined();
+      expect(isRequeued(requeued.record, "b-p0")).toBe(true);
+      expect(lineHasWork(requeued.record)).toBe(true);
+      // Picked by program, and nothing to send afterwards.
+      expect(requeueParked(settled.record, { program: P1 }, "ada", T4).ok).toBe(true);
+      expect(requeueParked(requeued.record, {}, "ada", T4)).toMatchObject({
+        ok: false,
+        reason: "nothing_parked",
+      });
+    });
+  });
+
+  describe("resolvePush", () => {
+    const settledRevert = () =>
+      composeRevert(
+        ok(
+          requestRevert(
+            landedRecord(),
+            { program: P1, by: "ada", reason: "broke it", revertId: "rev-1" },
+            T1,
+          ),
+        ),
+      );
+
+    it("publishing a revert removes the request and landed, and puts the program at the door with durable facts", () => {
+      const published = resolvePush(settledRevert(), D, "published", undefined, T3);
+      if (!published.ok) throw new Error(published.reason);
+      const next = published.record;
+      expect(next.reverts).toBeUndefined();
+      expect(next.landed).toEqual([]);
+      expect(doorEntryOf(next, P1)).toMatchObject({
+        program: P1,
+        upTo: A,
+        why: "reverted",
+        since: T3,
+        revert: {
+          compositionId: "comp-r",
+          parent: C,
+          commit: D,
+          merges: [A],
+          by: "ada",
+          requestedAt: T1,
+          reason: "broke the build",
+          at: T3,
+        },
+      });
+      expect(doorEntryOf(next, P1)?.decision).toBeUndefined();
+    });
+
+    it("a head published between settle and publish lands on the door entry, and queues nothing", () => {
+      const settled = settledRevert();
+      const during = enterLine(settled, { program: P1, upTo: E }, false, T2);
+      expect(during.queue).toEqual([]);
+      expect(during.reverts?.[0]?.upTo).toBe(E);
+      const published = resolvePush(during, D, "published", undefined, T3);
+      if (!published.ok) throw new Error(published.reason);
+      expect(doorEntryOf(published.record, P1)?.upTo).toBe(E);
+      expect(published.record.queue).toEqual([]);
+    });
+
+    it("a rejected push puts the request back to queued, repairs kept and composition cleared", () => {
+      const settled = settledRevert();
+      const charged = {
+        ...settled,
+        reverts: settled.reverts?.map((r) => ({ ...r, repairs: 2 })),
+      } as LineRecord;
+      const rejected = resolvePush(charged, D, "conflict", "moved", T3);
+      if (!rejected.ok) throw new Error(rejected.reason);
+      expect(rejected.record.reverts?.[0]).toMatchObject({ status: "queued", repairs: 2 });
+      expect(rejected.record.reverts?.[0]?.compositionId).toBeUndefined();
+      expect(rejected.record.landed).toEqual([{ program: P1, upTo: A, at: AT }]);
+      expect(lineHasWork(rejected.record)).toBe(true);
+    });
+
+    it("a refused push keeps the request settled", () => {
+      const refused = resolvePush(settledRevert(), D, "protected", undefined, T3);
+      if (!refused.ok) throw new Error(refused.reason);
+      expect(refused.record.reverts?.[0]?.status).toBe("settled");
+    });
+
+    it("a range composition publishing lands its program", () => {
+      const { record } = takeBatch(queued(), 1, { batchId: "batch-1" }, AT);
+      const composed = composeBatch(record, compositionBody("batch-1") as never, "comp-1", AT);
+      if (!composed.ok) throw new Error("composed");
+      const pushing = requestPush(
+        composed.record,
+        { head: C, expectedPredecessor: A, bundleKey: "k" },
+        1,
+        AT,
+      );
+      if (!pushing.ok) throw new Error("push");
+      const published = resolvePush(pushing.record, C, "published", undefined, T1);
+      if (!published.ok) throw new Error("resolve");
+      expect(published.record.landed).toEqual([{ program: P1, upTo: A, at: T1 }]);
+    });
+  });
+
+  describe("the return after accept", () => {
+    const atDoor = () => {
+      const published = resolvePush(
+        composeRevert(
+          ok(
+            requestRevert(
+              landedRecord(),
+              { program: P1, by: "ada", reason: "x", revertId: "rev-1" },
+              T1,
+            ),
+          ),
+        ),
+        D,
+        "published",
+        undefined,
+        T3,
+      );
+      if (!published.ok) throw new Error(published.reason);
+      return published.record;
+    };
+
+    it("accepting a reverted program queues a return, not a range", () => {
+      const accepted = acceptAtDoor(atDoor(), P1, "ada", T4);
+      if (!accepted.ok) throw new Error(accepted.reason);
+      expect(accepted.record.queue).toEqual([]);
+      expect(accepted.record.reverts).toEqual([
+        {
+          revertId: "comp-r-return",
+          program: P1,
+          kind: "return",
+          by: "ada",
+          requestedAt: T4,
+          upTo: A,
+          undo: { parent: C, commit: D },
+          status: "queued",
+        },
+      ]);
+      expect(doorEntryOf(accepted.record, P1)?.decision?.kind).toBe("accepted");
+      expect(lineHasWork(accepted.record)).toBe(true);
+    });
+
+    it("accepting a held program queues a range as before", () => {
+      const held = putAtDoor(empty(), { program: P1, upTo: B }, "held", AT);
+      const accepted = ok(acceptAtDoor(held, P1, "ada", T1));
+      expect(accepted.queue).toHaveLength(1);
+      expect(accepted.reverts).toBeUndefined();
+    });
+
+    const returnTaken = () => {
+      const accepted = acceptAtDoor(atDoor(), P1, "ada", T4);
+      if (!accepted.ok) throw new Error(accepted.reason);
+      return takeBatch(accepted.record, 1, { batchId: "b-ret" }, T4);
+    };
+    const settleReturn = (record: LineRecord) => {
+      const entry = revertEntry("comp-r-return", { kind: "return", merges: [D] });
+      const settled = settleBatch(
+        record,
+        {
+          batchId: "b-ret",
+          composition: {
+            commit: E,
+            parent: D,
+            ranges: [],
+            revert: entry,
+            verification: makeLineVerification(f),
+          },
+          push: { head: E, expectedPredecessor: D, bundleKey: "k" },
+          parked: [],
+        } as never,
+        { compositionId: "comp-ret", parkedIds: [] },
+        1,
+        T4,
+      );
+      if (!settled.ok) throw new Error(settled.reason);
+      return settled.record;
+    };
+
+    it("a return lands the program again and marks the door entry returned", () => {
+      const taken = returnTaken();
+      expect(taken.batch?.revert).toMatchObject({
+        kind: "return",
+        status: "taken",
+        undo: { parent: C, commit: D },
+      });
+      const settled = settleReturn(taken.record);
+      expect(settled.reverts?.[0]).toMatchObject({ status: "settled", composedUpTo: A });
+      const published = resolvePush(settled, E, "published", undefined, T4);
+      if (!published.ok) throw new Error(published.reason);
+      expect(published.record.reverts).toBeUndefined();
+      expect(published.record.landed).toEqual([{ program: P1, upTo: A, at: T4 }]);
+      expect(doorEntryOf(published.record, P1)?.revert?.returned).toBe(T4);
+      expect(published.record.queue).toEqual([]);
+    });
+
+    it("a head published while the return was taken is queued once the return publishes", () => {
+      const taken = returnTaken();
+      const during = enterLine(taken.record, { program: P1, upTo: B }, false, T4);
+      expect(during.queue).toEqual([]);
+      expect(during.reverts?.[0]?.upTo).toBe(B);
+      const settled = settleReturn(during);
+      const published = resolvePush(settled, E, "published", undefined, T4);
+      if (!published.ok) throw new Error(published.reason);
+      expect(published.record.queue).toEqual([{ program: P1, upTo: B, enqueuedAt: T4 }]);
+      expect(published.record.landed).toEqual([{ program: P1, upTo: A, at: T4 }]);
+      expect(doorEntryOf(published.record, P1)?.upTo).toBe(B);
+    });
+  });
+
+  describe("enterLine", () => {
+    it("moves only the request's upTo while the program has one, whatever its status", () => {
+      const requested = ok(
+        requestRevert(landedRecord(), { program: P1, by: "a", reason: "x", revertId: "r" }, T1),
+      );
+      const next = enterLine(requested, { program: P1, upTo: B }, true, T2);
+      expect(next.queue).toEqual([]);
+      expect(next.door).toBeUndefined();
+      expect(next.reverts?.[0]?.upTo).toBe(B);
+      expect(enterLine(next, { program: P1, upTo: B }, true, T3)).toBe(next);
+    });
   });
 });

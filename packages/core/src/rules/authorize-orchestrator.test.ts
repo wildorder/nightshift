@@ -120,6 +120,8 @@ const EXPECTED: Readonly<Record<Operation, ExecutionAccess>> = {
   "line.requeue": "forbidden",
   "line.accept": "forbidden",
   "line.discard": "forbidden",
+  "line.revert": "forbidden",
+  "line.revert_attempt": "forbidden",
   "publication.request": "forbidden",
   "publication.strand": "forbidden",
   "publication.list": "forbidden",

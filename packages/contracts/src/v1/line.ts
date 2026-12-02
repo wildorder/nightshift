@@ -83,15 +83,62 @@ export const LineQueueEntrySchema = z.strictObject({
 });
 export type LineQueueEntry = z.infer<typeof LineQueueEntrySchema>;
 
-/** The whole queue taken by one owner generation. */
-export const LineBatchSchema = z.strictObject({
-  batchId: z.string().min(1),
-  entries: z.array(LineQueueEntrySchema).min(1),
-  takenAt: IsoTimestampSchema,
-  generation: z.int().min(1),
-  /** The run that holds the batch, when a line run owns it; with `generation` it is the owner. */
-  runId: RunIdSchema.optional(),
-});
+/**
+ * A person's request to take a program's work off the line (`revert`), or the
+ * line's own to put it back after the person accepts it at the door (`return`)
+ * (S-02). It lives in the record's `reverts` from the request until its push
+ * publishes, or while it is parked, so nothing a later step needs is lost at
+ * settle.
+ */
+export const LineRevertRequestSchema = z
+  .strictObject({
+    revertId: z.string().min(1),
+    program: ProgramIdSchema,
+    kind: z.enum(["revert", "return"]),
+    by: z.string().min(1),
+    requestedAt: IsoTimestampSchema,
+    /** Why the person reverted; required for a revert. */
+    reason: z.string().min(1).max(MAX_LINE_WORDS_CHARS).optional(),
+    /**
+     * The program's newest published head known to the line: the door's `upTo`
+     * after a revert, the head a return composes. Moved by every later publication
+     * while the request exists.
+     */
+    upTo: CommitShaSchema.optional(),
+    /** Return only: the head the settled return composed. */
+    composedUpTo: CommitShaSchema.optional(),
+    /** Return only: the published revert composition whose net change a return takes out. */
+    undo: z.strictObject({ parent: CommitShaSchema, commit: CommitShaSchema }).optional(),
+    /** `settled`: its composition is settled and its push pending. */
+    status: z.enum(["queued", "taken", "settled", "parked"]),
+    /** Set at `settled`. */
+    compositionId: z.string().min(1).optional(),
+    repairs: LineRepairsSchema.optional(),
+    lastWords: z.string().max(MAX_LINE_WORDS_CHARS).optional(),
+    parked: z.strictObject({ reason: z.string().min(1), at: IsoTimestampSchema }).optional(),
+  })
+  .refine((request) => request.kind !== "revert" || request.reason !== undefined, {
+    path: ["reason"],
+    error: "a revert needs a reason",
+  });
+export type LineRevertRequest = z.infer<typeof LineRevertRequestSchema>;
+
+/** The whole queue taken by one owner generation, or one revert or return request: always a batch of its own. */
+export const LineBatchSchema = z
+  .strictObject({
+    batchId: z.string().min(1),
+    entries: z.array(LineQueueEntrySchema),
+    /** A revert or a return, in place of entries. */
+    revert: LineRevertRequestSchema.optional(),
+    takenAt: IsoTimestampSchema,
+    generation: z.int().min(1),
+    /** The run that holds the batch, when a line run owns it; with `generation` it is the owner. */
+    runId: RunIdSchema.optional(),
+  })
+  .refine((batch) => batch.entries.length > 0 !== (batch.revert !== undefined), {
+    path: ["entries"],
+    error: "a batch holds entries or one revert, never both and never neither",
+  });
 export type LineBatch = z.infer<typeof LineBatchSchema>;
 
 /**
@@ -133,11 +180,45 @@ export const LineRepairRefSchema = z.strictObject({
 });
 export type LineRepairRef = z.infer<typeof LineRepairRefSchema>;
 
-export const LineCompositionSchema = z.strictObject({
+/** One file a repaired revert changed, and the other programs whose merges last touched it. */
+export const LineRevertTouchedSchema = z.strictObject({
+  path: z.string().min(1),
+  programs: z.array(ProgramIdSchema),
+});
+export const MAX_LINE_REVERT_TOUCHED = 200;
+
+/** What a composition or parked entry says of a revert or return (S-02). */
+export const LineRevertEntrySchema = z.strictObject({
+  revertId: z.string().min(1),
+  program: ProgramIdSchema,
+  kind: z.enum(["revert", "return"]),
+  /** The commits taken out, newest first; for a return, the revert composition's commit undone. */
+  merges: z.array(CommitShaSchema),
+  by: z.string().min(1),
+  requestedAt: IsoTimestampSchema,
+  reason: z.string().min(1).max(MAX_LINE_WORDS_CHARS).optional(),
+  /** For a repaired revert: each file the repair changed and the other programs whose merges last touched it. */
+  touched: z.array(LineRevertTouchedSchema).max(MAX_LINE_REVERT_TOUCHED).optional(),
+});
+export type LineRevertEntry = z.infer<typeof LineRevertEntrySchema>;
+
+/**
+ * A composition or parked entry names ranges or a revert. Both shapes are kept
+ * unrefined so the payloads and bodies can extend and omit them (zod cannot
+ * extend a refined object).
+ */
+const rangesOrRevert = {
+  check: (value: { ranges: unknown[]; revert?: LineRevertEntry | undefined }) =>
+    value.ranges.length > 0 || value.revert !== undefined,
+  params: { path: ["ranges"], error: "an entry names ranges or a revert" },
+};
+
+const LineCompositionShape = z.strictObject({
   compositionId: z.string().min(1),
   commit: CommitShaSchema,
   parent: CommitShaSchema,
-  ranges: z.array(LineRangeSchema).min(1),
+  ranges: z.array(LineRangeSchema),
+  revert: LineRevertEntrySchema.optional(),
   verification: LineVerificationSchema,
   resolver: LineResolverSchema.optional(),
   repair: LineRepairRefSchema.optional(),
@@ -145,11 +226,16 @@ export const LineCompositionSchema = z.strictObject({
   /** Set once the publisher has moved the line to this composition's commit. */
   pushed: z.strictObject({ at: IsoTimestampSchema }).optional(),
 });
+export const LineCompositionSchema = LineCompositionShape.refine(
+  rangesOrRevert.check,
+  rangesOrRevert.params,
+);
 export type LineComposition = z.infer<typeof LineCompositionSchema>;
 
-export const LineParkedSchema = z.strictObject({
+const LineParkedShape = z.strictObject({
   compositionId: z.string().min(1),
-  ranges: z.array(LineRangeSchema).min(1),
+  ranges: z.array(LineRangeSchema),
+  revert: LineRevertEntrySchema.optional(),
   reason: z.string().min(1),
   commit: CommitShaSchema.optional(),
   verification: LineVerificationSchema.optional(),
@@ -157,23 +243,24 @@ export const LineParkedSchema = z.strictObject({
   repair: LineRepairRefSchema.optional(),
   parkedAt: IsoTimestampSchema,
 });
+export const LineParkedSchema = LineParkedShape.refine(rangesOrRevert.check, rangesOrRevert.params);
 export type LineParked = z.infer<typeof LineParkedSchema>;
 
 /** The sha256 hex digest of an entry's canonical JSON, as the line records it. */
 export const LineDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 /** `line.composed`: the settled composition as recorded, with its id and content digest. */
-export const LineComposedPayloadSchema = LineCompositionSchema.extend({
+export const LineComposedPayloadSchema = LineCompositionShape.extend({
   id: z.string().min(1),
   digest: LineDigestSchema,
-});
+}).refine(rangesOrRevert.check, rangesOrRevert.params);
 export type LineComposedPayload = z.infer<typeof LineComposedPayloadSchema>;
 
 /** `line.parked`: one parked entry as recorded, with its id and content digest. */
-export const LineParkedPayloadSchema = LineParkedSchema.extend({
+export const LineParkedPayloadSchema = LineParkedShape.extend({
   id: z.string().min(1),
   digest: LineDigestSchema,
-});
+}).refine(rangesOrRevert.check, rangesOrRevert.params);
 export type LineParkedPayload = z.infer<typeof LineParkedPayloadSchema>;
 
 /** `line.entry_chunk`: one ordered piece of an entry's JSON text; the pieces joined hash to `digest`. */
@@ -325,6 +412,24 @@ export const LineDoorEntrySchema = z
     upTo: CommitShaSchema,
     since: IsoTimestampSchema,
     why: z.enum(["held", "reverted"]),
+    /** The durable facts of the revert that put the program here; never evicted. */
+    revert: z
+      .strictObject({
+        compositionId: z.string().min(1),
+        parent: CommitShaSchema,
+        commit: CommitShaSchema,
+        merges: z.array(CommitShaSchema),
+        by: z.string().min(1),
+        requestedAt: IsoTimestampSchema,
+        reason: z.string().min(1).max(MAX_LINE_WORDS_CHARS),
+        repair: LineRepairRefSchema.optional(),
+        touched: z.array(LineRevertTouchedSchema).max(MAX_LINE_REVERT_TOUCHED).optional(),
+        /** When the revert published. */
+        at: IsoTimestampSchema,
+        /** Set when its return publishes. */
+        returned: IsoTimestampSchema.optional(),
+      })
+      .optional(),
     decision: z
       .strictObject({
         kind: z.enum(["accepted", "discarded"]),
@@ -367,6 +472,18 @@ const LineRecordShape = z.strictObject({
    * whole queue as a batch) and `held` (the composer's repair holds).
    */
   door: z.array(LineDoorEntrySchema).optional(),
+  /** Revert and return requests, from the request until its push publishes (or while parked) (S-02). */
+  reverts: z.array(LineRevertRequestSchema).optional(),
+  /**
+   * One per program: the durable fact that a program's work is on the line,
+   * never trimmed like compositions. Set or moved when a composition with the
+   * program's range (or its return) publishes, removed when its revert does.
+   */
+  landed: z
+    .array(
+      z.strictObject({ program: ProgramIdSchema, upTo: CommitShaSchema, at: IsoTimestampSchema }),
+    )
+    .optional(),
   push: LinePushSchema.optional(),
   waiting: LineWaitingSchema.optional(),
   /** The promotion pull request, when the line names a branch it promotes to. */
@@ -434,27 +551,37 @@ export const TakeLineBatchResponseSchema = z.strictObject({
 export type TakeLineBatchResponse = z.infer<typeof TakeLineBatchResponseSchema>;
 
 /** `POST …/line/compositions?branch=`. */
-export const LineCompositionBodySchema = z.strictObject({
+const LineCompositionBodyShape = z.strictObject({
   batchId: z.string().min(1),
   commit: CommitShaSchema,
   parent: CommitShaSchema,
-  ranges: z.array(LineRangeSchema).min(1),
+  ranges: z.array(LineRangeSchema),
+  revert: LineRevertEntrySchema.optional(),
   verification: LineVerificationSchema,
   resolver: LineResolverSchema.optional(),
   repair: LineRepairRefSchema.optional(),
 });
+export const LineCompositionBodySchema = LineCompositionBodyShape.refine(
+  rangesOrRevert.check,
+  rangesOrRevert.params,
+);
 export type LineCompositionBody = z.infer<typeof LineCompositionBodySchema>;
 
 /** `POST …/line/parked?branch=`. */
-export const LineParkBodySchema = z.strictObject({
+const LineParkBodyShape = z.strictObject({
   batchId: z.string().min(1),
-  ranges: z.array(LineRangeSchema).min(1),
+  ranges: z.array(LineRangeSchema),
+  revert: LineRevertEntrySchema.optional(),
   reason: z.string().min(1),
   commit: CommitShaSchema.optional(),
   verification: LineVerificationSchema.optional(),
   resolver: LineResolverSchema.optional(),
   repair: LineRepairRefSchema.optional(),
 });
+export const LineParkBodySchema = LineParkBodyShape.refine(
+  rangesOrRevert.check,
+  rangesOrRevert.params,
+);
 export type LineParkBody = z.infer<typeof LineParkBodySchema>;
 
 /**
@@ -487,10 +614,14 @@ export type LinePushBody = z.infer<typeof LinePushBodySchema>;
 export const LineSettleBodySchema = z
   .strictObject({
     batchId: z.string().min(1),
-    composition: LineCompositionBodySchema.omit({ batchId: true }).optional(),
+    composition: LineCompositionBodyShape.omit({ batchId: true })
+      .refine(rangesOrRevert.check, rangesOrRevert.params)
+      .optional(),
     /** The publication of the composition, recorded with it so a dead owner cannot lose it. */
     push: LinePushBodySchema.optional(),
-    parked: z.array(LineParkBodySchema.omit({ batchId: true })),
+    parked: z.array(
+      LineParkBodyShape.omit({ batchId: true }).refine(rangesOrRevert.check, rangesOrRevert.params),
+    ),
     /** Entries of the settled batch the composer holds behind a repair. */
     held: z.array(LineQueueEntrySchema).optional(),
   })
@@ -561,6 +692,8 @@ export const LineAcceptResponseSchema = z.strictObject({
   queued: z.strictObject({ program: ProgramIdSchema, upTo: CommitShaSchema }),
   /** What starting the line's run answered: `started`, `live`, or `waiting` with why. */
   run: z.string().min(1),
+  /** Set when the program was at the door because it was reverted: accepting queues its return. */
+  returning: z.boolean().optional(),
 });
 export type LineAcceptResponse = z.infer<typeof LineAcceptResponseSchema>;
 
@@ -581,6 +714,35 @@ export const LineDiscardResponseSchema = z.strictObject({
   }),
 });
 export type LineDiscardResponse = z.infer<typeof LineDiscardResponseSchema>;
+
+/** `POST …/line/revert?branch=` (S-02): a person takes a program's work off the line, with a reason. */
+export const LineRevertBodySchema = z.strictObject({
+  program: ProgramIdSchema,
+  reason: z.string().min(1).max(MAX_LINE_WORDS_CHARS),
+});
+export type LineRevertBody = z.infer<typeof LineRevertBodySchema>;
+
+export const LineRevertResponseSchema = z.strictObject({
+  program: ProgramIdSchema,
+  revertId: z.string().min(1),
+  requested: z.strictObject({
+    by: z.string().min(1),
+    at: IsoTimestampSchema,
+    reason: z.string().min(1).max(MAX_LINE_WORDS_CHARS),
+  }),
+  /** What starting the line's run answered: `started`, `live`, or `waiting` with why. */
+  run: z.string().min(1),
+});
+export type LineRevertResponse = z.infer<typeof LineRevertResponseSchema>;
+
+/** `POST …/line/revert-attempt?branch=`: a repair attempt the owner has consumed on a revert request. */
+export const LineRevertAttemptBodySchema = z.strictObject({
+  generation: z.int().min(1),
+  revertId: z.string().min(1),
+  repairs: z.int().min(1).max(MAX_LINE_REPAIRS),
+  lastWords: z.string().max(MAX_LINE_WORDS_CHARS).optional(),
+});
+export type LineRevertAttemptBody = z.infer<typeof LineRevertAttemptBodySchema>;
 
 /** `POST …/line/bundle-upload-url?branch=`. */
 export const LineBundleUploadUrlBodySchema = z.strictObject({

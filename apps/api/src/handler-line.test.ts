@@ -231,6 +231,8 @@ describe("the line routes", () => {
       "line.requeue",
       "line.accept",
       "line.discard",
+      "line.revert",
+      "line.revert_attempt",
     ]);
   });
 });
