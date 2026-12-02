@@ -63,6 +63,20 @@ expensive decisions in a plan that lives in the control plane, as `plan.md` and
   request open from the line branch to that target, and never merges it: the team
   merges it with a merge commit (not squash or rebase) and protects the target so
   only the promotion merges into it.
+  A program may wait at the line's door instead: its contract's `lineEntry:
+  "hold"`, or, when the contract states no `lineEntry`, the project's
+  `line.entry` in nightshift.config.json, decides; flow when neither says. A held
+  program publishes its branch as usual but is not queued onto the line, and
+  only a person may release it. `nightshift line accept` queues it onto the line,
+  and `nightshift line discard` leaves it off for good (its branch is kept).
+  `nightshift line revert` asks the line's run to take a program's work back out
+  of the line; where that conflicts with later work, or the line's checks fail
+  without it, a line repair job repairs the line so the revert completes, and the
+  line run's report says what the repair changed. The reverted program then
+  waits at the door like a held one, and `nightshift line accept` brings it back.
+  `nightshift line status` lists what waits at the door; the line holds only
+  accepted work. When relaying a run, say that a held program's work is waiting
+  at the door (not on the line) and that `nightshift line accept` queues it.
 - If the plan in the plane was edited after it was ratified, the run is refused until
   it is ratified again. That is the gate working. Tell the human; do not work
   around it.

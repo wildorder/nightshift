@@ -694,6 +694,19 @@ decisions are A-42, A-43 and A-44.
   moving line branch. The team merges it with a merge commit (not squash or
   rebase) and protects the target so only the promotion merges into it;
   Nightshift never merges it.
+  A program may wait at the line's door (A-72, A-73): its contract's
+  `lineEntry: "hold"`, or, when the contract states no `lineEntry`, the
+  project's `line.entry` in nightshift.config.json, decides; flow when neither
+  says. A held program publishes its branch as usual but is not queued onto the
+  line. `nightshift line accept` queues it, and `nightshift line discard` leaves
+  it off for good (its branch is kept); only a person runs either.
+  `nightshift line revert` asks the line's run to take a program's work back out
+  of the line, as a new commit and never a force-push. Where that conflicts with
+  later work, or the line's checks fail without it, a line repair job repairs the
+  line so the revert completes, and the line run's report says what the repair
+  changed. The reverted program then waits at the door like a held one, and
+  `nightshift line accept` brings it back. `nightshift line status` lists what
+  waits at the door; the line holds only accepted work.
 - `isDirty` lists untracked files individually and ignores an untracked
   `docs/programs/*/report.md`, which older runs left in the checkout (since P21
   the report is published at finish, on the program branch).
