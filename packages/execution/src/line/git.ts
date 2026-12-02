@@ -6,10 +6,15 @@
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { CommitSha } from "@nightshift/contracts";
+import type { CommitSha, ProgramId } from "@nightshift/contracts";
 import { addDetachedWorktree } from "../git/operations.js";
 import { type GitRunner, git, tryGit } from "../git/runner.js";
-import type { LineCheckoutPort, LineMergeOutcome, LineWorktree } from "./ports.js";
+import type {
+  LineCheckoutPort,
+  LineMergeOutcome,
+  LineRevertOutcome,
+  LineWorktree,
+} from "./ports.js";
 
 export interface LineCheckoutOptions {
   runner: GitRunner;
@@ -20,6 +25,9 @@ export interface LineCheckoutOptions {
 
 /** The temporary directory `open` made for a worktree: what a user must be granted to enter it. */
 export const lineWorktreeRoot = (worktreePath: string): string => dirname(worktreePath);
+
+/** How many programs `touchedBy` names for one path. */
+const TOUCHED_PROGRAMS = 3;
 
 const lines = (text: string): string[] =>
   text
@@ -57,6 +65,75 @@ export const createLineCheckout = (options: LineCheckoutOptions): LineCheckoutPo
     // Refused for another reason (unrelated histories, a dirty tree): not a conflict.
     await attempt(wt, ["merge", "--abort"]);
     throw new Error(`git merge ${commit} failed: ${(result.stderr || result.stdout).trim()}`);
+  };
+
+  /** The first-parent history of `lineHead`, newest first, as commit and subject. */
+  const firstParent = async (
+    lineHead: CommitSha,
+    paths: readonly string[] = [],
+  ): Promise<{ commit: CommitSha; subject: string }[]> => {
+    const out = await git(
+      runner,
+      [
+        "log",
+        "--first-parent",
+        "--format=%H %s",
+        lineHead,
+        ...(paths.length > 0 ? ["--", ...paths] : []),
+      ],
+      { cwd: repo },
+    );
+    return lines(out).map((line) => {
+      const space = line.indexOf(" ");
+      return space < 0
+        ? { commit: line, subject: "" }
+        : { commit: line.slice(0, space), subject: line.slice(space + 1) };
+    });
+  };
+
+  /**
+   * Takes out `commits` at the worktree's head, newest first, without committing,
+   * then commits once; a conflict is committed as it stands, as one candidate.
+   */
+  const takeOut = async (
+    wt: LineWorktree,
+    commits: readonly CommitSha[],
+    message: string,
+  ): Promise<LineRevertOutcome> => {
+    const previous = await head(wt);
+    const conflicts = new Set<string>();
+    try {
+      for (const commit of commits) {
+        const parents = lines(await run(wt, ["rev-list", "--parents", "-n", "1", commit]))[0]
+          ?.split(" ")
+          .slice(1);
+        const args = ["revert", "--no-commit", ...((parents?.length ?? 0) > 1 ? ["-m", "1"] : [])];
+        const result = await attempt(wt, [...args, commit]);
+        if (result.exitCode === 0) continue;
+        const unmerged = await conflicted(wt);
+        for (const path of unmerged) conflicts.add(path);
+        if (unmerged.length === 0 && conflicts.size === 0) {
+          throw new Error(
+            `git revert ${commit} failed: ${(result.stderr || result.stdout).trim()}`,
+          );
+        }
+        // The markers stay in the files: they are staged as they are, and the rest goes on.
+        await run(wt, ["add", "-A"]);
+        if (unmerged.length === 0) break;
+      }
+      await run(wt, ["add", "-A"]);
+      await run(wt, ["commit", "--no-verify", "--allow-empty", "-m", message]);
+      const made = await head(wt);
+      if (conflicts.size === 0) return { kind: "reverted", head: made };
+      await run(wt, ["reset", "--hard", previous]);
+      await run(wt, ["clean", "-fd"]);
+      return { kind: "conflict", paths: [...conflicts].sort(), candidate: made };
+    } catch (error) {
+      await attempt(wt, ["revert", "--quit"]);
+      await run(wt, ["reset", "--hard", previous]);
+      await run(wt, ["clean", "-fd"]);
+      throw error;
+    }
   };
 
   return {
@@ -142,6 +219,50 @@ export const createLineCheckout = (options: LineCheckoutOptions): LineCheckoutPo
           ? ["diff-tree", "-r", "--root", "--no-commit-id", "--name-only", upTo]
           : ["diff", "--name-only", `${base}..${upTo}`];
       return lines(await git(runner, args, { cwd: repo }));
+    },
+
+    async programMerges(lineHead, program: ProgramId) {
+      const merge = `Merge program ${program} `;
+      const returned = `Return program ${program} to the line`;
+      const reverted = `Revert program ${program} off the line`;
+      const found: CommitSha[] = [];
+      for (const { commit, subject } of await firstParent(lineHead)) {
+        if (subject === reverted) break;
+        if (subject.startsWith(merge) || subject === returned) found.push(commit);
+      }
+      return found;
+    },
+
+    revert: takeOut,
+
+    async undo(wt, parent, commit, message) {
+      // A commit that carries the net change `parent..commit` as one change, to take out.
+      const net = (
+        await run(wt, [
+          "commit-tree",
+          `${commit}^{tree}`,
+          "-p",
+          parent,
+          "-m",
+          `net change ${parent}..${commit}`,
+        ])
+      ).trim();
+      return takeOut(wt, [net], message);
+    },
+
+    async touchedBy(lineHead, paths, exceptProgram) {
+      const result: { path: string; programs: ProgramId[] }[] = [];
+      for (const path of paths) {
+        const programs: ProgramId[] = [];
+        for (const { subject } of await firstParent(lineHead, [path])) {
+          const named = /^Merge program (\S+) /.exec(subject)?.[1];
+          if (named === undefined || named === exceptProgram) continue;
+          if (!programs.includes(named as ProgramId)) programs.push(named as ProgramId);
+          if (programs.length >= TOUCHED_PROGRAMS) break;
+        }
+        result.push({ path, programs });
+      }
+      return result;
     },
 
     head,
