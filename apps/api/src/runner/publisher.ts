@@ -29,10 +29,12 @@ import type {
   PublicationIntent,
 } from "@nightshift/contracts";
 import {
-  appendQueueEntry,
   blocksPublication,
   type Clock,
   chainOrder,
+  doorEntryOf,
+  ensureLineProgram,
+  enterLine,
   type GitHubAppClient,
   type GitHubPromotionClient,
   hasPendingIntent,
@@ -44,6 +46,7 @@ import {
   nextPendingIntent,
   nowIso,
   pendingStrandPublications,
+  programHolds,
   type RunScope,
   repositoryNameOf,
   resolveIntent,
@@ -497,8 +500,9 @@ const settleLineObligation = async (deps: PublisherDeps, scope: RunScope): Promi
     const existing = await deps.stores.lines.get(scope.projectId, branch);
     const head = existing === undefined ? await lineRefHead(deps, scope, program) : undefined;
     const promote = await promotionConfigOf(deps.stores, scope.projectId, branch);
+    let atDoor = false;
     await deps.stores.lines.update(scope.projectId, branch, (current) => {
-      const queued = appendQueueEntry(
+      const queued = enterLine(
         current ?? {
           schemaVersion: 1,
           projectId: scope.projectId,
@@ -513,8 +517,11 @@ const settleLineObligation = async (deps: PublisherDeps, scope: RunScope): Promi
           updatedAt: at,
         },
         { program: scope.programId, upTo },
+        programHolds(program),
         at,
       );
+      const entry = doorEntryOf(queued, scope.programId);
+      atDoor = entry !== undefined && entry.decision?.kind !== "accepted";
       return seedPromotion(queued, promote?.to, at) ?? queued;
     });
     const latest = (await deps.stores.dispatches.get(scope)) ?? dispatch;
@@ -523,6 +530,17 @@ const settleLineObligation = async (deps: PublisherDeps, scope: RunScope): Promi
       publication: { ...latest.publication, lineQueuedUpTo: upTo },
       updatedAt: nowIso(deps.clock),
     });
+    if (atDoor) {
+      // Held, undecided or discarded: nothing is queued and no run is owed, but the
+      // line's program exists so the line shows for the project.
+      await ensureLineProgram(deps.stores, {
+        projectId: scope.projectId,
+        naming: program,
+        createdAt: at,
+      });
+      log(`${scope.runId}: held at the door of line ${branch}`);
+      return;
+    }
     if (deps.plane !== undefined) {
       const result = await startLineRun(deps.plane, {
         projectId: scope.projectId,
