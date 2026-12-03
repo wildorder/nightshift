@@ -528,6 +528,21 @@ export const createLineComposer = (
       let spent = request.repairs ?? 0;
       let lastWords = request.lastWords;
       let lastRepair: LineRepairRef | undefined;
+      // Every failed attempt at this revert or return, so the next repair is told what was
+      // tried and why it was turned down; an earlier owner's last failure is the first.
+      const tried: LineRepairRequest["recentRepairs"] = [];
+      const failedWith = (cause: string, words: string): void => {
+        lastWords = words;
+        tried.push({ range: { program, upTo: lineHead }, cause, outcome: "failed", words });
+      };
+      if (request.lastWords !== undefined) {
+        tried.push({
+          range: { program, upTo: lineHead },
+          cause: `an earlier attempt at this ${kind}`,
+          outcome: "failed",
+          words: request.lastWords,
+        });
+      }
       for (;;) {
         // A return also takes in the program's newer head, once its undo stands.
         if (
@@ -587,9 +602,15 @@ export const createLineComposer = (
             .flat()
             .filter((path, at, all) => all.indexOf(path) === at);
         }
+        const causeText = lineCauseText({
+          cause: failed.cause,
+          paths: failed.paths,
+          checks: failed.checks,
+          what: kind,
+        });
         for (;;) {
           if (spent >= MAX_LINE_REPAIRS) {
-            const reason = `${lineCauseText({ cause: failed.cause, paths: failed.paths, checks: failed.checks })}; ${spent} repairs were spent${lastWords === undefined ? "" : `; the last repair failed: ${lastWords}`}`;
+            const reason = `${causeText}; ${spent} repairs were spent${lastWords === undefined ? "" : `; the last repair failed: ${lastWords}`}`;
             return await park(merges, reason, {
               ...(lastRepair === undefined ? {} : { repair: lastRepair }),
             });
@@ -614,7 +635,7 @@ export const createLineComposer = (
               held: held.map((item) => item.range),
               checks: failed.checks,
               landedSince: [],
-              recentRepairs: [],
+              recentRepairs: tried.slice(-RECENT_REPAIRS),
               attempt,
               revert: { program, kind, merges },
             });
@@ -623,7 +644,7 @@ export const createLineComposer = (
           }
           if (answer.repair !== undefined) lastRepair = answer.repair;
           if (answer.kind === "failed") {
-            lastWords = answer.words;
+            failedWith(causeText, answer.words);
             continue;
           }
           // One commit names the program: the repair's tree on the line head, the repair
@@ -633,7 +654,10 @@ export const createLineComposer = (
           if (result.timedOut || passed()) return await park(merges, timeReason);
           if (result.verification.outcome !== "passed") {
             const first = result.logs.find((log) => log.exitCode !== 0) ?? result.logs[0];
-            lastWords = `the repair's result failed the landing checks${first === undefined ? "" : `: \`${first.command}\` exit ${first.exitCode ?? "none"}`}`;
+            failedWith(
+              causeText,
+              `the repair's result failed the landing checks${first === undefined ? "" : `: \`${first.command}\` exit ${first.exitCode ?? "none"}`}`,
+            );
             continue;
           }
           head = joined;

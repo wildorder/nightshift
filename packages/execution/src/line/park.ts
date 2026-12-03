@@ -9,9 +9,11 @@ export const lineCauseText = (cause: {
   cause: LineRepairCause;
   paths: readonly string[];
   checks: readonly LineCommandLog[];
+  /** What was being composed when it conflicted; absent: a merge. */
+  what?: "merge" | "revert" | "return";
 }): string => {
   if (cause.cause === "line_conflict") {
-    return `the merge conflicted in ${cause.paths.join(", ") || "paths git did not list"}`;
+    return `the ${cause.what ?? "merge"} conflicted in ${cause.paths.join(", ") || "paths git did not list"}`;
   }
   const first = cause.checks.find((log) => log.exitCode !== 0) ?? cause.checks[0];
   return first === undefined

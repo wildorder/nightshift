@@ -100,6 +100,12 @@ export const lineRepairBrief = (request: LineRepairRequest): string => {
       `The base is the line with program ${revert.program}'s merges ${out ? "taken out" : "put back"} ` +
         `(${mergesText(revert.merges)}). Make the line stand ${out ? "without" : "with"} ` +
         `program ${revert.program}'s work, keeping the intent of the work that came after it.`,
+      out
+        ? `The result must not keep what program ${revert.program} added. Where later work uses ` +
+            "something the program added, change the later work so it no longer needs it (give it " +
+            "its own implementation), and remove the tests that covered only the program's work. " +
+            "Keeping the program's code so the later work still runs is not a repair."
+        : `The result must hold program ${revert.program}'s work again, and the later work must still do what it did.`,
       request.cause === "line_conflict"
         ? "The base has conflict markers committed in the named paths; leave none in any file " +
             "(<<<<<<<, =======, >>>>>>>)."
@@ -138,9 +144,20 @@ export const lineRepairBrief = (request: LineRepairRequest): string => {
       );
     }
   }
-  lines.push("", "Recent repairs of this line:");
+  lines.push(
+    "",
+    revert === undefined
+      ? "Recent repairs of this line:"
+      : `Earlier attempts at this ${revert.kind}, each turned down for the reason given; do not repeat them:`,
+  );
   if (request.recentRepairs.length === 0) lines.push("  none");
   for (const repair of request.recentRepairs) {
+    if (revert !== undefined) {
+      lines.push(
+        `  ${repair.cause}: ${repair.outcome}${repair.words === undefined ? "" : ` — ${repair.words}`}`,
+      );
+      continue;
+    }
     lines.push(
       `  ${rangeText(repair.range)} — ${repair.cause}: ${repair.outcome}` +
         (repair.words === undefined ? "" : ` — ${repair.words}`),

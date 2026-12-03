@@ -198,6 +198,31 @@ describe("startLineRun", () => {
     expect(w.provisions).toHaveLength(1);
   });
 
+  it("clears what a refused start recorded once a start is admitted, and leaves other waiting alone", async () => {
+    const w = await setup();
+    const waitingOf = async () =>
+      (await w.stores.lines.get(w.f.scope.projectId, BRANCH))?.waiting?.reason;
+    const since = "2026-10-29T13:35:47.351Z";
+    await w.stores.lines.update(w.f.scope.projectId, BRANCH, (current) =>
+      current === undefined
+        ? undefined
+        : { ...current, waiting: { reason: "org_concurrency", detail: "3 live", since } },
+    );
+    expect((await start(w)).kind).toBe("started");
+    expect(await waitingOf()).toBeUndefined();
+
+    const other = await setup();
+    await other.stores.lines.update(other.f.scope.projectId, BRANCH, (current) =>
+      current === undefined
+        ? undefined
+        : { ...current, waiting: { reason: "promotion_diverged", detail: "behind", since } },
+    );
+    expect((await start(other)).kind).toBe("started");
+    expect((await other.stores.lines.get(other.f.scope.projectId, BRANCH))?.waiting?.reason).toBe(
+      "promotion_diverged",
+    );
+  });
+
   const refused = async (w: World, reason: string) => {
     const nodePuts = vi.spyOn(w.stores.executionNodes, "put");
     const result = await start(w);

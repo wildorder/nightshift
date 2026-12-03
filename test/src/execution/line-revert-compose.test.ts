@@ -255,7 +255,22 @@ describe("the line composer's revert", () => {
     expect(parked?.reason).toContain(`${MAX_LINE_REPAIRS} repairs were spent`);
     expect(parked?.reason).toContain("could not");
     expect(parked?.repair).toEqual(REF);
+    // Each retry is told every attempt before it and why it was turned down.
+    expect(h.requests.map((request) => request.recentRepairs.length)).toEqual([0, 1, 2]);
+    expect(h.requests[2]?.recentRepairs.every((tried) => tried.words === "could not")).toBe(true);
     assertSchemas(h);
+  });
+
+  it("tells the first repair of a new owner what the last owner's repair failed with", async () => {
+    const h = await setup(async () => ({ kind: "failed", words: "could not", repair: REF }));
+    const a = await h.lr.commit("p1", { "a.txt": "a\n" });
+    await publishRange(h.lr, a);
+    await h.lr.commit("line", { "keep.txt": "RED\n" });
+    h.batch = revertBatch({ repairs: 1, lastWords: "kept the program's code" });
+    await h.composer.step();
+    expect(h.requests[0]?.recentRepairs).toEqual([
+      expect.objectContaining({ outcome: "failed", words: "kept the program's code" }),
+    ]);
   });
 
   it("launches nothing when the attempt cannot be charged", async () => {

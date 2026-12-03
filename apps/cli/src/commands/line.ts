@@ -112,7 +112,7 @@ const describeParked = (
   requeued?: { at: string; by: string },
 ): string[] => {
   const lines = [
-    `  ${describeRanges(parked.ranges, names)}${requeued === undefined ? "" : `  (requeued ${requeued.at} by ${requeued.by})`}`,
+    `  ${parked.revert === undefined ? describeRanges(parked.ranges, names) : `${parked.revert.kind} of ${names.get(parked.revert.program) ?? parked.revert.program}`}${requeued === undefined ? "" : `  (requeued ${requeued.at} by ${requeued.by})`}`,
     `    reason: ${parked.reason}`,
   ];
   if (parked.resolver !== undefined) {
