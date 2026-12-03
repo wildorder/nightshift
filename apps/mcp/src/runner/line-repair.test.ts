@@ -49,6 +49,26 @@ describe("the repair brief of a revert or a return", () => {
     expect(brief).toContain("--- test: npm test (exit 1)\nboom");
   });
 
+  it("says a revert must not keep the program's code, and lists the attempts already turned down", () => {
+    const brief = lineRepairBrief(
+      request("revert", {
+        recentRepairs: [
+          {
+            range: { program: PROGRAM, upTo: sha("c") },
+            cause: "the revert conflicted in shared.txt",
+            outcome: "failed",
+            words: "the program has not been removed",
+          },
+        ],
+      }),
+    );
+    expect(brief).toContain(
+      "Keeping the program's code so the later work still runs is not a repair",
+    );
+    expect(brief).toContain("Earlier attempts at this revert");
+    expect(brief).toContain("the program has not been removed");
+  });
+
   it("keeps the range wording when nothing is being reverted", () => {
     const { revert: _revert, ...plain } = request("revert");
     const brief = lineRepairBrief(plain);

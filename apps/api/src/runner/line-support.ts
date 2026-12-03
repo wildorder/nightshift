@@ -61,6 +61,34 @@ export const recordLineWaiting = async (
   });
 };
 
+/** The reasons a start was refused admission: the only ones a start that is admitted answers. */
+const START_REFUSALS: ReadonlySet<LineWaitingReason> = new Set([
+  "monthly_cap",
+  "org_month_ceiling",
+  "org_concurrency",
+  "org_run_ceiling",
+  "not_configured",
+]);
+
+/**
+ * Clears what the line recorded when a start was refused admission, once a start
+ * is admitted. A promotion's waiting and a refused push are not a start's to clear.
+ */
+export const clearLineStartWaiting = async (
+  stores: Pick<ProjectStores, "lines">,
+  clock: Clock,
+  target: { readonly projectId: ProjectId; readonly branch: string },
+): Promise<void> => {
+  const at = nowIso(clock);
+  await stores.lines.update(target.projectId, target.branch, (current) => {
+    if (current?.waiting === undefined || !START_REFUSALS.has(current.waiting.reason)) {
+      return undefined;
+    }
+    const { waiting: _answered, ...rest } = current;
+    return { ...rest, updatedAt: at };
+  });
+};
+
 /**
  * The branch the line promotes to: `line.promote.to` of the newest non-line
  * program contract of the project whose `line.branch` is this branch. That

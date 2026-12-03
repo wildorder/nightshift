@@ -24,6 +24,7 @@ import {
 } from "@nightshift/core";
 import { type ApiDeps, HttpError } from "../http.js";
 import { admitDispatch, checkDispatchAdmission, lineBaseSha } from "../operations/dispatch.js";
+import { clearLineStartWaiting } from "./line-support.js";
 
 export type StartLineRunResult =
   | { readonly kind: "started"; readonly runId: RunId }
@@ -136,5 +137,10 @@ export const startLineRun = async (
     }
     throw error;
   }
+  // The start was admitted: what an earlier refused start recorded no longer holds.
+  await clearLineStartWaiting(stores, clock, {
+    projectId: input.projectId,
+    branch: input.branch,
+  });
   return { kind: "started", runId };
 };
