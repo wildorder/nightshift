@@ -40,6 +40,7 @@ import {
   requestRevert,
   requeueParked,
   resolvePush,
+  seedLanded,
   settleBatch,
   takeBatch,
   waitingAtDoor,
@@ -1822,6 +1823,60 @@ describe("reverting a program off the line (S-02)", () => {
       expect(next.door).toBeUndefined();
       expect(next.reverts?.[0]?.upTo).toBe(B);
       expect(enterLine(next, { program: P1, upTo: B }, true, T3)).toBe(next);
+    });
+  });
+  describe("seedLanded", () => {
+    const pushed = (id: string, commit: string, extra: Record<string, unknown>) => ({
+      compositionId: id,
+      commit,
+      parent: A,
+      ranges: [],
+      verification: makeLineVerification(f),
+      composedAt: AT,
+      pushed: { at: T1 },
+      ...extra,
+    });
+
+    it("seeds a record that has none from its pushed compositions, and leaves a seeded one alone", () => {
+      const record = makeLineRecord(f, {
+        compositions: [
+          pushed("c1", C, { ranges: [{ program: P1, upTo: A }] }),
+          pushed("c2", D, { ranges: [{ program: P2, upTo: B }] }),
+          pushed("c3", E, { ranges: [{ program: P1, upTo: B }], pushed: undefined }),
+        ],
+      });
+      const seeded = seedLanded(record);
+      expect(seeded.landed).toEqual([
+        { program: P1, upTo: A, at: T1 },
+        { program: P2, upTo: B, at: T1 },
+      ]);
+      expect(seedLanded(seeded)).toBe(seeded);
+    });
+
+    it("leaves out a reverted program and puts a returned one back", () => {
+      const reverted = [
+        pushed("c1", C, { ranges: [{ program: P1, upTo: B }] }),
+        pushed("c2", D, { revert: revertEntry("old") }),
+      ];
+      expect(seedLanded(makeLineRecord(f, { compositions: reverted })).landed).toEqual([]);
+      const returned = [
+        ...reverted,
+        pushed("c3", E, { revert: revertEntry("ret", { kind: "return" }) }),
+      ];
+      expect(seedLanded(makeLineRecord(f, { compositions: returned })).landed).toEqual([
+        { program: P1, upTo: B, at: T1 },
+      ]);
+    });
+
+    it("keeps a program revertible after its composition is trimmed", () => {
+      const record = makeLineRecord(f, {
+        compositions: [pushed("c1", C, { ranges: [{ program: P1, upTo: B }] })],
+      });
+      const trimmed = { ...seedLanded(record), compositions: [] };
+      expect(
+        ok(requestRevert(trimmed, { program: P1, by: "a", reason: "x", revertId: "r" }, T2))
+          .reverts?.[0]?.upTo,
+      ).toBe(B);
     });
   });
 });

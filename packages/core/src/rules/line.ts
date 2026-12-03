@@ -202,6 +202,34 @@ const setLanded = (
   ],
 });
 
+/**
+ * A record written before `landed` existed gets it once, from the pushed
+ * compositions it still keeps, oldest first: a range or a return puts its
+ * program on the line, a revert takes it off. Called before a composition can be
+ * trimmed, so the fact that a program landed outlives its composition.
+ */
+export const seedLanded = (record: LineRecord): LineRecord => {
+  if (record.landed !== undefined) return record;
+  const landed = new Map<ProgramId, { program: ProgramId; upTo: CommitSha; at: string }>();
+  const known = new Map<ProgramId, CommitSha>();
+  for (const composition of record.compositions) {
+    if (composition.pushed === undefined) continue;
+    const at = composition.pushed.at;
+    for (const range of composition.ranges) {
+      landed.set(range.program, { program: range.program, upTo: range.upTo, at });
+      known.set(range.program, range.upTo);
+    }
+    const revert = composition.revert;
+    if (revert?.kind === "revert") landed.delete(revert.program);
+    // A return that merged no newer head puts back the head the revert took off.
+    const back = revert?.kind === "return" ? known.get(revert.program) : undefined;
+    if (revert !== undefined && back !== undefined && !landed.has(revert.program)) {
+      landed.set(revert.program, { program: revert.program, upTo: back, at });
+    }
+  }
+  return { ...record, landed: [...landed.values()] };
+};
+
 const clearLanded = (record: LineRecord, program: ProgramId): LineRecord => {
   const { landed, ...rest } = record;
   const kept = (landed ?? []).filter((entry) => entry.program !== program);
@@ -671,7 +699,7 @@ export const composeBatch = (
 ): LineChange => {
   const refusal = staleBatch(record, body.batchId) ?? resolverOver(body.resolver);
   if (refusal !== undefined) return refuse(refusal);
-  const { batch: _settled, ...rest } = record;
+  const { batch: _settled, ...rest } = seedLanded(record);
   return {
     ok: true,
     record: {
@@ -773,7 +801,7 @@ export const settleBatch = (
     resolverOver(body.composition?.resolver) ??
     body.parked.map((entry) => resolverOver(entry.resolver)).find((r) => r !== undefined);
   if (refusal !== undefined) return refuse(refusal);
-  const { batch: _settled, ...settledRecord } = record;
+  const { batch: _settled, ...settledRecord } = seedLanded(record);
   const composition = body.composition;
   // A revert batch settles its request: composed (its push pending) or parked.
   const taken = record.batch?.revert;
@@ -1073,11 +1101,8 @@ const refusalDetail = (branch: string, status: LinePushStatus, detail: string | 
  * it at the door with the revert's durable facts and its newest head; a return
  * lands it again, and queues a head published while it was composed.
  */
-const landOnPublish = (
-  record: LineRecord,
-  composition: LineComposition,
-  at: string,
-): LineRecord => {
+const landOnPublish = (input: LineRecord, composition: LineComposition, at: string): LineRecord => {
+  const record = seedLanded(input);
   const entry = composition.revert;
   if (entry === undefined) {
     return composition.ranges.reduce(
