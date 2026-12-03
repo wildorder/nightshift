@@ -25,7 +25,7 @@ import { gates } from "./commands/gates.js";
 import { mintId } from "./commands/id.js";
 import { init } from "./commands/init.js";
 import { land } from "./commands/land.js";
-import { lineRequeue, lineStatus } from "./commands/line.js";
+import { lineAccept, lineDiscard, lineRequeue, lineRevert, lineStatus } from "./commands/line.js";
 import { runLocal, useStage } from "./commands/local.js";
 import { login } from "./commands/login.js";
 import { logout } from "./commands/logout.js";
@@ -74,6 +74,9 @@ Usage:
   nightshift remote pause|resume|cancel <program> [--run <id>] [--repo <path>]
   nightshift line status [--repo <path>]
   nightshift line requeue <program> | --all [--repo <path>]
+  nightshift line accept <program> [--repo <path>]
+  nightshift line discard <program> --reason <text> [--repo <path>]
+  nightshift line revert <program> --reason <text> [--repo <path>]
   nightshift land <program> [--run <id>] [--repo <path>]
   nightshift ruling reverse <program> <decisionId> --reason <why> [--run <id>] [--repo <path>]
   nightshift decision reverse <program> <decisionId> --choice <new> --reason <why> [--run <id>] [--repo <path>]
@@ -913,14 +916,14 @@ const doRemote = async (environment: CliEnvironment, args: readonly string[]): P
   return remoteResume(environment, options);
 };
 
-/** `nightshift line status | requeue`: the project line's state, and sending parked ranges back. */
+/** `nightshift line status | requeue | accept | discard | revert`: the project line's state, sending parked ranges back, and the door's decisions. */
 const doLine = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
   const usage =
-    "nightshift line status [--repo <path>] | nightshift line requeue <program> | --all [--repo <path>]";
+    "nightshift line status [--repo <path>] | nightshift line requeue <program> | --all [--repo <path>] | nightshift line accept <program> [--repo <path>] | nightshift line discard <program> --reason <text> [--repo <path>] | nightshift line revert <program> --reason <text> [--repo <path>]";
   const { values, positionals } = parse(
     {
       args: [...args],
-      options: { repo: { type: "string" }, all: { type: "boolean" } },
+      options: { repo: { type: "string" }, all: { type: "boolean" }, reason: { type: "string" } },
       allowPositionals: true,
       strict: true,
     },
@@ -928,14 +931,37 @@ const doLine = async (environment: CliEnvironment, args: readonly string[]): Pro
   );
   const [verb, program, ...extra] = positionals;
   const repo = optional(values, "repo");
+  const reason = optional(values, "reason");
   const where = repo === undefined ? {} : { repo };
   if (verb === "status" && program === undefined) {
     if (values.all === true) throw new UsageError("`--all` is for `requeue`", usage);
+    if (reason !== undefined)
+      throw new UsageError("`--reason` is for `discard` and `revert`", usage);
     return lineStatus(environment, where);
   }
-  if (verb !== "requeue") {
-    throw new UsageError("`nightshift line` takes `status` or `requeue`", usage);
+  if (verb === "accept" || verb === "discard" || verb === "revert") {
+    if (program === undefined || extra.length > 0) {
+      throw new UsageError(`\`nightshift line ${verb}\` takes one program`, usage);
+    }
+    if (values.all === true) throw new UsageError("`--all` is for `requeue`", usage);
+    if (verb === "accept") {
+      if (reason !== undefined)
+        throw new UsageError("`--reason` is for `discard` and `revert`", usage);
+      return lineAccept(environment, { ...where, program });
+    }
+    if (reason === undefined || reason.trim() === "") {
+      throw new UsageError(`\`nightshift line ${verb}\` needs \`--reason <text>\``, usage);
+    }
+    if (verb === "revert") return lineRevert(environment, { ...where, program, reason });
+    return lineDiscard(environment, { ...where, program, reason });
   }
+  if (verb !== "requeue") {
+    throw new UsageError(
+      "`nightshift line` takes `status`, `requeue`, `accept`, `discard` or `revert`",
+      usage,
+    );
+  }
+  if (reason !== undefined) throw new UsageError("`--reason` is for `discard` and `revert`", usage);
   const all = values.all === true;
   if (extra.length > 0 || all === (program !== undefined)) {
     throw new UsageError("`nightshift line requeue` takes a program or `--all`", usage);

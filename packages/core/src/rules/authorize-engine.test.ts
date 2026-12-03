@@ -62,6 +62,11 @@ const FORBIDDEN: readonly Operation[] = [
   "publication.retry",
   // P25: a person sends parked ranges back; the line's own engine never does.
   "line.requeue",
+  // S-01: accepting or discarding what waits at the door is a person's decision too.
+  "line.accept",
+  "line.discard",
+  // S-02: reverting a program off the line is a person's decision.
+  "line.revert",
   "computeRecommendation.get",
   "warmCache.get",
   "orgCredential.put",
@@ -319,6 +324,7 @@ const LINE_OPERATIONS: readonly Operation[] = [
   "line.takeBatch",
   "line.settle",
   "line.attempt",
+  "line.revert_attempt",
   "line.push",
   "line.createBundleUploadUrl",
 ];

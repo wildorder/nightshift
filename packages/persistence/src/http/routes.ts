@@ -58,7 +58,12 @@ export const routes = {
   linePush: (projectId: ProjectId, branch: string) => routes.line(projectId, branch, "/push"),
   lineBundleUploadUrl: (projectId: ProjectId, branch: string) =>
     routes.line(projectId, branch, "/bundle-upload-url"),
+  lineAccept: (projectId: ProjectId, branch: string) => routes.line(projectId, branch, "/accept"),
+  lineDiscard: (projectId: ProjectId, branch: string) => routes.line(projectId, branch, "/discard"),
   lineRequeue: (projectId: ProjectId, branch: string) => routes.line(projectId, branch, "/requeue"),
+  lineRevert: (projectId: ProjectId, branch: string) => routes.line(projectId, branch, "/revert"),
+  lineRevertAttempt: (projectId: ProjectId, branch: string) =>
+    routes.line(projectId, branch, "/revert-attempt"),
 
   projects: () => "/projects",
   project: (projectId: ProjectId) => `/projects/${projectId}`,

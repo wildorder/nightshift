@@ -32,6 +32,7 @@ export {
   init,
 } from "./commands/init.js";
 export { type LandOptions, land } from "./commands/land.js";
+export { describeLine } from "./commands/line.js";
 export { runLocal, useStage } from "./commands/local.js";
 export {
   DEFAULT_STAGE,

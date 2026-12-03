@@ -7,7 +7,11 @@ const config: NightshiftConfig = NightshiftConfigSchema.parse({
   projectId: "proj_01J0000000000000000000000A",
   contextDocs: ["docs/architecture.md"],
   verification: [{ id: "test", command: "npm test" }],
-  modelPolicy: { allowedProviders: ["anthropic"], allowedModels: [], forbiddenModels: [] },
+  modelPolicy: {
+    allowedProviders: ["anthropic"],
+    allowedModels: [],
+    forbiddenModels: [],
+  },
   delegationLimits: { maxDepth: 3, maxConcurrency: 4 },
   costPolicy: {},
 });
@@ -15,7 +19,10 @@ const config: NightshiftConfig = NightshiftConfigSchema.parse({
 describe("nightshift.config.json (D-P7-03)", () => {
   it("supplies what a contract does not state, and nothing it does", () => {
     const merged = inheritFromConfig(
-      { objective: "x", verification: [{ id: "lint", command: "npm run lint" }] },
+      {
+        objective: "x",
+        verification: [{ id: "lint", command: "npm run lint" }],
+      },
       config,
     ) as Record<string, unknown>;
     expect(merged.verification).toEqual([{ id: "lint", command: "npm run lint" }]);
@@ -30,7 +37,10 @@ describe("nightshift.config.json (D-P7-03)", () => {
       ...config,
       line: { branch: "nightshift/develop" },
     });
-    const repository = { url: "https://example.test/r.git", programBranch: "p/x" };
+    const repository = {
+      url: "https://example.test/r.git",
+      programBranch: "p/x",
+    };
     const inherited = inheritFromConfig({ repository }, lined) as {
       repository: Record<string, unknown>;
     };
@@ -48,6 +58,45 @@ describe("nightshift.config.json (D-P7-03)", () => {
     expect("baseBranch" in plain.repository).toBe(false);
   });
 
+  it("hands the line's entry to the program as lineEntry, never inside its line", () => {
+    const repository = {
+      url: "https://example.test/r.git",
+      programBranch: "p/x",
+    };
+    const held = NightshiftConfigSchema.parse({
+      ...config,
+      line: { branch: "nightshift/develop", entry: "hold" },
+    });
+    const inherited = inheritFromConfig({ repository }, held) as Record<string, unknown>;
+    expect(inherited.lineEntry).toBe("hold");
+    expect(inherited.line).toEqual({ branch: "nightshift/develop" });
+    const stated = inheritFromConfig({ repository, lineEntry: "flow" }, held) as Record<
+      string,
+      unknown
+    >;
+    expect(stated.lineEntry).toBe("flow");
+    const plain = inheritFromConfig(
+      { repository },
+      NightshiftConfigSchema.parse({
+        ...config,
+        line: { branch: "nightshift/develop" },
+      }),
+    ) as Record<string, unknown>;
+    expect("lineEntry" in plain).toBe(false);
+    expect(
+      NightshiftConfigSchema.safeParse({
+        ...config,
+        line: { branch: "b", entry: "x" },
+      }).success,
+    ).toBe(false);
+    expect(
+      NightshiftConfigSchema.parse({
+        ...config,
+        line: { branch: "b", entry: "flow" },
+      }).line?.entry,
+    ).toBe("flow");
+  });
+
   it("leaves anything that is not an object for the contract schema to refuse", () => {
     expect(inheritFromConfig([], config)).toEqual([]);
     expect(inheritFromConfig(null, config)).toBeNull();
@@ -59,7 +108,9 @@ describe("nightshift.config.json (D-P7-03)", () => {
       ...config,
       programsDirectory: "planning/runs",
     });
-    const merged = inheritFromConfig({}, planning) as { programsDirectory?: string };
+    const merged = inheritFromConfig({}, planning) as {
+      programsDirectory?: string;
+    };
     expect(merged.programsDirectory).toBe("planning/runs");
     expect(programsDirectoryOf(merged)).toBe("planning/runs");
   });

@@ -15,7 +15,7 @@ import {
   RiskLevelSchema,
 } from "./common.js";
 import { ComputeChoiceSchema } from "./compute.js";
-import { LineConfigSchema } from "./line-config.js";
+import { LineConfigSchema, LineEntrySchema } from "./line-config.js";
 import {
   MAX_RATIFICATION_HISTORY,
   PlanDocumentRefSchema,
@@ -70,7 +70,11 @@ const OVER_MAXIMUM_WORDS = {
 
 /** Enforces the maximums on the step object, so the issue names the step, the field and the maximum. */
 const refineStepTime = (
-  step: { id: string; timeoutSeconds?: number | undefined; cleanupSeconds?: number | undefined },
+  step: {
+    id: string;
+    timeoutSeconds?: number | undefined;
+    cleanupSeconds?: number | undefined;
+  },
   ctx: z.RefinementCtx,
 ): void => {
   const limits = [
@@ -366,6 +370,12 @@ export const ProgramContractSchema = z
     compute: ComputeChoiceSchema.optional(),
     /** The project line this program's landed work is composed onto; inherited from `nightshift.config.json`. Absent means off. */
     line: LineConfigSchema.optional(),
+    /**
+     * The program's own choice whether its published work waits at the line's
+     * door for the owner to accept it (`hold`) or is queued (`flow`). Absent
+     * means `flow`; usually inherited from the config's `line.entry`.
+     */
+    lineEntry: LineEntrySchema.optional(),
     /** Set only by the control plane, on a project's line program; a client may not send it. */
     kind: z.literal("line").optional(),
     createdAt: IsoTimestampSchema,

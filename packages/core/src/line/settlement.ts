@@ -39,6 +39,7 @@ export const composedEntryOf = (
   commit: body.commit,
   parent: body.parent,
   ranges: body.ranges,
+  ...(body.revert === undefined ? {} : { revert: body.revert }),
   verification: body.verification,
   ...(body.resolver === undefined ? {} : { resolver: body.resolver }),
   ...(body.repair === undefined ? {} : { repair: body.repair }),
@@ -53,6 +54,7 @@ export const parkedEntryOf = (
 ): LineParked => ({
   compositionId,
   ranges: entry.ranges,
+  ...(entry.revert === undefined ? {} : { revert: entry.revert }),
   reason: entry.reason,
   ...(entry.commit === undefined ? {} : { commit: entry.commit }),
   ...(entry.verification === undefined ? {} : { verification: entry.verification }),

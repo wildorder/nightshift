@@ -197,6 +197,10 @@ const EXPECTED_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "line.push": "forbidden",
   "line.createBundleUploadUrl": "forbidden",
   "line.requeue": "forbidden",
+  "line.accept": "forbidden",
+  "line.discard": "forbidden",
+  "line.revert": "forbidden",
+  "line.revert_attempt": "forbidden",
   "publication.request": "forbidden",
   "publication.strand": "forbidden",
   "publication.list": "forbidden",
@@ -606,6 +610,7 @@ const ENGINE_LINE_OPERATIONS: readonly string[] = [
   "line.takeBatch",
   "line.settle",
   "line.attempt",
+  "line.revert_attempt",
   "line.push",
   "line.createBundleUploadUrl",
 ];
@@ -622,6 +627,10 @@ describe("the project line (Pipkin M1b)", () => {
         "line.push",
         "line.createBundleUploadUrl",
         "line.requeue",
+        "line.accept",
+        "line.discard",
+        "line.revert",
+        "line.revert_attempt",
       ].sort(),
     );
   });

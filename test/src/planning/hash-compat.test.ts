@@ -34,4 +34,13 @@ describe("the plan hash across P14", () => {
       planHash(contract, "# Plan\n\ntext\n", sha256),
     );
   });
+
+  it("hashes a contract with lineEntry differently from the same contract without it", () => {
+    const example = structuredClone(AGGREGATE_EXAMPLES.ProgramContract) as Record<string, unknown>;
+    const without = ProgramContractSchema.parse(example);
+    const held = ProgramContractSchema.parse({ ...example, lineEntry: "hold" });
+    expect(planHash(held, "# Plan\n\ntext\n", sha256).hash).not.toBe(
+      planHash(without, "# Plan\n\ntext\n", sha256).hash,
+    );
+  });
 });

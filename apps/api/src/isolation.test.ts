@@ -248,6 +248,7 @@ const USER_REFUSED_LINE_WRITES: readonly string[] = [
   "line.takeBatch",
   "line.settle",
   "line.attempt",
+  "line.revert_attempt",
   "line.push",
   "line.createBundleUploadUrl",
 ];

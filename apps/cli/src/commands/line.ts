@@ -6,11 +6,16 @@
  */
 import {
   type Dispatch,
+  LineAcceptResponseSchema,
   type LineComposition,
+  LineDiscardResponseSchema,
+  type LineDoorEntry,
   type LineParked,
   type LineRange,
   type LineRepairRef,
   LineRequeueResponseSchema,
+  type LineRevertRequest,
+  LineRevertResponseSchema,
   type LineView,
   LineViewSchema,
   type ProgramContract,
@@ -25,6 +30,13 @@ import { openSession } from "../session.js";
 
 export interface LineOptions {
   readonly repo?: string;
+}
+
+export interface LineDoorOptions extends LineOptions {
+  /** A program id, or a program's branch (`program/<name>` or `<name>`). */
+  readonly program: string;
+  /** Why the program is turned away: required to discard. */
+  readonly reason?: string;
 }
 
 export interface LineRequeueOptions extends LineOptions {
@@ -78,6 +90,15 @@ const describeComposition = (
       `    resolver ${resolver.decision}, ${resolver.attempts} attempt${resolver.attempts === 1 ? "" : "s"}${resolver.detail === undefined ? "" : `: ${resolver.detail}`}`,
     );
   }
+  if (composition.revert !== undefined) {
+    const { revert } = composition;
+    const taken = `${revert.merges.length} commit${revert.merges.length === 1 ? "" : "s"}`;
+    lines.push(
+      revert.kind === "revert"
+        ? `    revert of ${names.get(revert.program) ?? revert.program} done: ${taken} taken out, ${composition.repair === undefined ? "not repaired" : "repaired"}, by ${revert.by}${revert.reason === undefined ? "" : ` because ${revert.reason}`}`
+        : `    return of ${names.get(revert.program) ?? revert.program} done: its work is back on the line, by ${revert.by}`,
+    );
+  }
   if (composition.repair !== undefined) lines.push(describeRepair(composition.repair));
   lines.push(
     composition.pushed === undefined ? "    not pushed" : `    pushed ${composition.pushed.at}`,
@@ -100,6 +121,26 @@ const describeParked = (
     );
   }
   if (parked.repair !== undefined) lines.push(describeRepair(parked.repair));
+  return lines;
+};
+
+/** One line per revert or return request still in the record: queued, in progress or parked. */
+const describeRevertRequests = (
+  requests: readonly LineRevertRequest[] | undefined,
+  names: ReadonlyMap<string, string>,
+): string[] => {
+  const lines: string[] = [];
+  for (const request of requests ?? []) {
+    const program = names.get(request.program) ?? request.program;
+    const who = `by ${request.by} at ${request.requestedAt}${request.reason === undefined ? "" : `, because ${request.reason}`}`;
+    const head = `${request.kind} of ${program}`;
+    if (request.status === "queued") lines.push(`${head} queued (${who})`);
+    else if (request.status === "parked") {
+      lines.push(
+        `${head} parked: ${request.parked?.reason ?? "no reason recorded"} (\`nightshift line requeue ${program}\` retries it) (${who})`,
+      );
+    } else lines.push(`${head} in progress (${who})`);
+  }
   return lines;
 };
 
@@ -127,8 +168,62 @@ const describePromotion = (record: LineView["record"]): string[] => {
   return lines;
 };
 
+const describeAge = (since: string, now: number): string => {
+  const ms = now - Date.parse(since);
+  if (Number.isNaN(ms) || ms < 0) return "just now";
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+};
+
+/** The door's lines: programs waiting for a decision, then the discarded ones. Nothing for an empty or absent door. */
+const describeDoor = (
+  door: readonly LineDoorEntry[] | undefined,
+  names: ReadonlyMap<string, string>,
+  now: number,
+): string[] => {
+  const waiting = (door ?? []).filter((entry) => entry.decision === undefined);
+  const discarded = (door ?? []).filter((entry) => entry.decision?.kind === "discarded");
+  const lines: string[] = [];
+  if (waiting.length > 0) {
+    lines.push(`door: ${waiting.length} waiting for a decision`);
+    for (const entry of waiting) {
+      const branch = names.get(entry.program);
+      lines.push(
+        `  ${branch ?? `${entry.program} (branch unknown)`}  head ${short(entry.upTo)}  waiting ${describeAge(entry.since, now)} (since ${entry.since})  ${entry.why}`,
+      );
+      if (entry.why === "reverted" && entry.revert !== undefined) {
+        const { revert } = entry;
+        lines.push(
+          `    reverted by ${revert.by} (requested ${revert.requestedAt}): ${revert.reason}; ${revert.merges.length} commit${revert.merges.length === 1 ? "" : "s"} taken out${revert.repair === undefined ? "" : ", repaired"}; \`nightshift line accept\` brings it back`,
+        );
+      } else if (entry.why === "reverted") {
+        lines.push("    reverted; `nightshift line accept` brings it back");
+      }
+    }
+    lines.push(
+      "  next: `nightshift line accept <program>` to let one onto the line, or `nightshift line discard <program> --reason <text>`",
+    );
+  }
+  if (discarded.length > 0) {
+    lines.push(`discarded at the door: ${discarded.length}`);
+    for (const entry of discarded) {
+      const { decision } = entry;
+      lines.push(
+        `  ${names.get(entry.program) ?? `${entry.program} (branch unknown)`}  head ${short(entry.upTo)}  by ${decision?.by} at ${decision?.at}: ${decision?.reason}`,
+      );
+    }
+  }
+  return lines;
+};
+
 /** The whole of `line status` for one view, a line per entry. */
-export const describeLine = (view: LineView, runs: readonly LineRunEntry[] = []): string[] => {
+export const describeLine = (
+  view: LineView,
+  runs: readonly LineRunEntry[] = [],
+  now: number = Date.now(),
+): string[] => {
   const { record, usage } = view;
   const names = new Map<string, string>(view.programs.map((p) => [p.program, p.branch]));
   const lines: string[] = [];
@@ -166,6 +261,7 @@ export const describeLine = (view: LineView, runs: readonly LineRunEntry[] = [])
     );
   }
   lines.push(...describePromotion(record));
+  lines.push(...describeRevertRequests(record.reverts, names));
   for (const waiting of lineWaitingReasons(record)) {
     lines.push(`waiting (${waiting.reason}): ${waiting.detail}`);
     if (waiting.reason === "line_refused") {
@@ -201,6 +297,8 @@ export const describeLine = (view: LineView, runs: readonly LineRunEntry[] = [])
       lines.push(...describeParked(parked, names, requeued.get(parked.compositionId)));
     }
   }
+
+  lines.push(...describeDoor(record.door, names, now));
 
   return lines;
 };
@@ -251,7 +349,7 @@ export const lineStatus = async (
       }),
     });
   }
-  for (const text of describeLine(view, entries)) environment.out(text);
+  for (const text of describeLine(view, entries, environment.clock.now())) environment.out(text);
   return 0;
 };
 
@@ -333,3 +431,90 @@ export const lineRequeue = async (
   environment.out(`the line's run: ${answer.run}`);
   return 0;
 };
+
+/**
+ * `nightshift line accept <program>` and `line discard <program> --reason
+ * <text>` (S-01): a person's decision on a program waiting at the line's door.
+ */
+const lineDoorDecision = async (
+  environment: CliEnvironment,
+  options: LineDoorOptions,
+  decide: "accept" | "discard" | "revert",
+): Promise<number> => {
+  const repoPath = resolveFrom(environment.cwd, options.repo ?? environment.cwd);
+  const config = await readConfig(repoPath);
+  if (config === undefined) {
+    environment.err(`no nightshift.config.json in ${repoPath}`);
+    return 1;
+  }
+  if (config.line === undefined) {
+    environment.out(NO_LINE_CONFIGURED);
+    return 1;
+  }
+  const session = await openSession(environment);
+  const program = await resolveProgram(session, config.projectId, options.program);
+  if (program === undefined) {
+    environment.err(`no program of project ${config.projectId} is named ${options.program}`);
+    return 1;
+  }
+  if (decide === "accept") {
+    const answer = LineAcceptResponseSchema.parse(
+      await send(session.transport, {
+        method: "POST",
+        path: routes.lineAccept(config.projectId, config.line.branch),
+        body: { program },
+      }),
+    );
+    environment.out(`queued ${answer.queued.program} up to ${short(answer.queued.upTo)}`);
+    if (answer.returning === true) {
+      environment.out(`${answer.program} was reverted: its work is coming back onto the line`);
+    }
+    environment.out(`the line's run: ${answer.run}`);
+    return 0;
+  }
+  if (decide === "revert") {
+    const answer = LineRevertResponseSchema.parse(
+      await send(session.transport, {
+        method: "POST",
+        path: routes.lineRevert(config.projectId, config.line.branch),
+        body: { program, reason: options.reason },
+      }),
+    );
+    environment.out(
+      `revert of ${answer.program} recorded (${answer.revertId}): by ${answer.requested.by} at ${answer.requested.at}, because ${answer.requested.reason}`,
+    );
+    environment.out("the line's run will take the program's work off the line");
+    environment.out(`the line's run: ${answer.run}`);
+    environment.out("the program then waits at the door; `nightshift line accept` brings it back");
+    return 0;
+  }
+  const answer = LineDiscardResponseSchema.parse(
+    await send(session.transport, {
+      method: "POST",
+      path: routes.lineDiscard(config.projectId, config.line.branch),
+      body: { program, reason: options.reason },
+    }),
+  );
+  environment.out(
+    `discarded ${answer.program} up to ${short(answer.upTo)}: by ${answer.discarded.by} at ${answer.discarded.at}, because ${answer.discarded.reason}`,
+  );
+  environment.out(
+    "the program's branch is untouched; it can still be accepted later with `nightshift line accept`",
+  );
+  return 0;
+};
+
+export const lineAccept = (
+  environment: CliEnvironment,
+  options: LineDoorOptions,
+): Promise<number> => lineDoorDecision(environment, options, "accept");
+
+export const lineDiscard = (
+  environment: CliEnvironment,
+  options: LineDoorOptions,
+): Promise<number> => lineDoorDecision(environment, options, "discard");
+
+export const lineRevert = (
+  environment: CliEnvironment,
+  options: LineDoorOptions,
+): Promise<number> => lineDoorDecision(environment, options, "revert");

@@ -15,14 +15,22 @@ import {
   EventSchema,
   type EventType,
   inlinePayloadBytes,
+  LineAcceptBodySchema,
+  type LineAcceptResponse,
   LineAttemptBodySchema,
   LineBundleUploadUrlBodySchema,
   type LineComposition,
+  LineDiscardBodySchema,
+  type LineDiscardResponse,
   type LineParked,
   LinePushBodySchema,
   type LineRecord,
   LineRequeueBodySchema,
   type LineRequeueResponse,
+  LineRevertAttemptBodySchema,
+  LineRevertBodySchema,
+  type LineRevertResponse,
+  LineRevertResponseSchema,
   type LineSettleBody,
   LineSettleBodySchema,
   type LineSettledPayload,
@@ -31,12 +39,15 @@ import {
   MAX_INLINE_PAYLOAD_BYTES,
   MAX_LINE_SETTLED_ENTRIES_PER_EVENT,
   type Principal,
+  type ProgramId,
   type ProjectId,
   TakeLineBatchBodySchema,
 } from "@nightshift/contracts";
 import {
+  acceptAtDoor,
   composedEntryOf,
   createUlidIdGenerator,
+  discardAtDoor,
   entryText,
   LINE_RESOLVER_ATTEMPTS,
   type LineChange,
@@ -49,8 +60,10 @@ import {
   parkedEntryOf,
   type RunScope,
   recordAttempt,
+  recordRevertAttempt,
   releaseRefusedPush,
   requestPush,
+  requestRevert,
   requeueParked,
   requireEffectivePolicy,
   settleBatch,
@@ -137,18 +150,24 @@ const ownerOf = async (
 };
 
 const refusalStatus = (refusal: LineRefusal): HttpError =>
-  new HttpError(
-    409,
-    refusal.reason === "stale_batch" ||
-      refusal.reason === "resolver_attempts" ||
-      refusal.reason === "held_not_in_batch" ||
-      refusal.reason === "not_held" ||
-      refusal.reason === "stale_generation" ||
-      refusal.reason === "nothing_parked"
-      ? refusal.reason
-      : "conflict",
-    refusal.detail,
-  );
+  refusal.reason === "not_at_door"
+    ? new HttpError(
+        409,
+        "conflict",
+        `${refusal.detail}: a program must be waiting at the line's door, and not already decided, to be accepted or discarded`,
+      )
+    : new HttpError(
+        409,
+        refusal.reason === "stale_batch" ||
+          refusal.reason === "resolver_attempts" ||
+          refusal.reason === "held_not_in_batch" ||
+          refusal.reason === "not_held" ||
+          refusal.reason === "stale_generation" ||
+          refusal.reason === "nothing_parked"
+          ? refusal.reason
+          : "conflict",
+        refusal.detail,
+      );
 
 /**
  * Applies a rule that may refuse to the line record. A refusal changes
@@ -184,6 +203,7 @@ const fedProgramsOf = (record: LineRecord) => [
   ...new Set([
     ...record.queue.map((entry) => entry.program),
     ...(record.batch?.entries ?? []).map((entry) => entry.program),
+    ...(record.door ?? []).map((entry) => entry.program),
   ]),
 ];
 
@@ -618,6 +638,31 @@ export const createLineBundleUploadUrl: Handler = async (context) => {
 };
 
 /**
+ * Starts the line's run naming `naming`, and says what came of it. The work is
+ * queued whatever happens here: a start that fails is the reconciler's to make
+ * on its next tick (it starts every line with work).
+ */
+const startLineRunFor = async (
+  deps: ApiDeps,
+  target: LineTarget,
+  naming: Awaited<ReturnType<ApiDeps["stores"]["programContracts"]["get"]>>,
+): Promise<string> => {
+  if (naming === undefined) return "none (nothing new was queued)";
+  try {
+    const started = await startLineRun(deps, {
+      projectId: target.projectId,
+      branch: target.branch,
+      naming,
+    });
+    return started.kind === "waiting"
+      ? `waiting (${started.reason}: ${started.detail})`
+      : started.kind;
+  } catch (error) {
+    return `not started now (${error instanceof Error ? error.message : String(error)}); the reconciler starts it on its next tick`;
+  }
+};
+
+/**
  * `POST …/line/requeue?branch=` (P25, D-P25-05): a person sends parked ranges
  * back to the queue, every one or one program's, and the line's run is started
  * to compose them. Only a user may: the line's own engine never undoes what it
@@ -651,37 +696,153 @@ export const postLineRequeue: Handler = async (context) => {
   });
   if (released) await askPublisher(deps, target);
   const queued = new Set(before.queue.map((entry) => `${entry.program}:${entry.upTo}`));
-  const requeued = after.queue
-    .filter((entry) => !queued.has(`${entry.program}:${entry.upTo}`))
-    .map((entry) => ({ program: entry.program, upTo: entry.upTo }));
+  const requeuedReverts = new Set(
+    (before.reverts ?? []).filter((r) => r.status === "parked").map((r) => r.revertId),
+  );
+  const requeued = [
+    ...after.queue
+      .filter((entry) => !queued.has(`${entry.program}:${entry.upTo}`))
+      .map((entry) => ({ program: entry.program, upTo: entry.upTo })),
+    // A parked revert or return that went back to queued is named by its program.
+    ...(after.reverts ?? []).flatMap((r) =>
+      requeuedReverts.has(r.revertId) && r.status === "queued" && r.upTo !== undefined
+        ? [{ program: r.program, upTo: r.upTo }]
+        : [],
+    ),
+  ];
   const namingProgram =
     requeued[0]?.program ?? (released ? after.compositions.at(-1)?.ranges[0]?.program : undefined);
   const naming =
     namingProgram === undefined
       ? undefined
       : await deps.stores.programContracts.get(target.projectId, namingProgram);
-  // The ranges are queued whatever happens here: a start that fails is the
-  // reconciler's to make on its next tick (it starts every line with work).
-  let run = "none (nothing new was queued)";
-  if (naming !== undefined) {
-    try {
-      const started = await startLineRun(deps, {
-        projectId: target.projectId,
-        branch: target.branch,
-        naming,
-      });
-      run =
-        started.kind === "waiting"
-          ? `waiting (${started.reason}: ${started.detail})`
-          : started.kind;
-    } catch (error) {
-      run = `not started now (${error instanceof Error ? error.message : String(error)}); the reconciler starts it on its next tick`;
-    }
-  }
+  const run = await startLineRunFor(deps, target, naming);
   const response: LineRequeueResponse = {
     requeued,
     run,
     ...(released ? { released } : {}),
   };
   return { status: 200, body: response };
+};
+
+/** A person's decision at the door: the program must be one of the target project's. */
+const doorDecision = async (
+  { deps, principal }: Pick<RouteContext, "deps" | "principal">,
+  target: LineTarget,
+  program: ProgramId,
+  what: string,
+) => {
+  if (principal.kind !== "user") {
+    throw new HttpError(
+      403,
+      "execution_forbidden_operation",
+      `only a person may ${what} a program at the line's door`,
+    );
+  }
+  const contract = await deps.stores.programContracts.get(target.projectId, program);
+  if (contract === undefined) {
+    throw new HttpError(
+      404,
+      "not_found",
+      `program ${program} is not a program of project ${target.projectId}`,
+    );
+  }
+  await requireLine(deps, target);
+  return { contract, userId: principal.userId };
+};
+
+/**
+ * `POST …/line/accept?branch=` (S-01): a person lets a program waiting at the
+ * door onto the line. Its head is queued, and the line's run is started.
+ */
+export const postLineAccept: Handler = async (context) => {
+  const { deps, request, params } = context;
+  const target = targetOf(params);
+  const body = parseBody(LineAcceptBodySchema, request.body ?? {});
+  const { contract, userId } = await doorDecision(context, target, body.program, "accept");
+  const at = nowIso(deps.clock);
+  let returning = false;
+  const after = await applyLineChange(deps, target, (latest) => {
+    const entry = (latest.door ?? []).find((e) => e.program === body.program);
+    returning = entry?.why === "reverted" && entry.revert?.returned === undefined;
+    return acceptAtDoor(latest, body.program, userId, at);
+  });
+  const upTo = after.door?.find((entry) => entry.program === body.program)?.upTo;
+  const run = await startLineRunFor(deps, target, contract);
+  const response: LineAcceptResponse = {
+    program: body.program,
+    queued: { program: body.program, upTo: upTo as NonNullable<typeof upTo> },
+    run,
+    ...(returning ? { returning } : {}),
+  };
+  return { status: 200, body: response };
+};
+
+/** `POST …/line/discard?branch=` (S-01): a person turns a waiting program away; nothing else moves. */
+export const postLineDiscard: Handler = async (context) => {
+  const { deps, request, params } = context;
+  const target = targetOf(params);
+  const body = parseBody(LineDiscardBodySchema, request.body);
+  const { userId } = await doorDecision(context, target, body.program, "discard");
+  const at = nowIso(deps.clock);
+  const after = await applyLineChange(deps, target, (latest) =>
+    discardAtDoor(latest, body.program, userId, body.reason, at),
+  );
+  const decision = after.door?.find((entry) => entry.program === body.program);
+  const response: LineDiscardResponse = {
+    program: body.program,
+    upTo: decision?.upTo as NonNullable<typeof decision>["upTo"],
+    discarded: { by: userId, at, reason: body.reason },
+  };
+  return { status: 200, body: response };
+};
+
+/**
+ * `POST …/line/revert?branch=` (S-02): a person takes a program's work off the
+ * line, with a reason. The request is recorded with who, when and why, and the
+ * line's run is started to take the work out; the answer is at once.
+ */
+export const postLineRevert: Handler = async (context) => {
+  const { deps, request, params } = context;
+  const target = targetOf(params);
+  const body = parseBody(LineRevertBodySchema, request.body);
+  const { contract, userId } = await doorDecision(context, target, body.program, "revert");
+  const at = nowIso(deps.clock);
+  const ids = deps.ids ?? createUlidIdGenerator(deps.clock);
+  const revertId = ids.next("comp");
+  await applyLineChange(deps, target, (latest) =>
+    requestRevert(
+      latest,
+      {
+        program: body.program,
+        by: userId,
+        reason: body.reason,
+        revertId,
+      },
+      at,
+    ),
+  );
+  const run = await startLineRunFor(deps, target, contract);
+  const response: LineRevertResponse = {
+    program: body.program,
+    revertId,
+    requested: { by: userId, at, reason: body.reason },
+    run,
+  };
+  return { status: 200, body: LineRevertResponseSchema.parse(response) };
+};
+
+/** `POST …/line/revert-attempt?branch=`: a repair attempt the owner consumed on a revert or return. */
+export const postLineRevertAttempt: Handler = async (context) => {
+  const { deps, request, params } = context;
+  const target = targetOf(params);
+  refuseUser(context.principal, "write to the line");
+  const body = parseBody(LineRevertAttemptBodySchema, request.body);
+  const owner = await ownerOf(context, body.generation);
+  const at = nowIso(deps.clock);
+  const record = await applyLineChange(deps, target, (latest) =>
+    recordRevertAttempt(latest, body, owner, at),
+  );
+  const revert = (record.reverts ?? []).find((r) => r.revertId === body.revertId);
+  return { status: 200, body: { revert } };
 };

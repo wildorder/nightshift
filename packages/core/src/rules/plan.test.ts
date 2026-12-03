@@ -61,7 +61,10 @@ const planned = (overrides: Partial<ProgramContract> = {}): ProgramContract =>
   makeProgramContract(fixtures, {
     status: "planning",
     strands: [
-      strand("S-01", ["src/api/**"], { successCriteria: ["SC-01"], prerequisites: ["HP-01"] }),
+      strand("S-01", ["src/api/**"], {
+        successCriteria: ["SC-01"],
+        prerequisites: ["HP-01"],
+      }),
       strand("S-02", ["src/cli/**"], { dependsOn: ["S-01"] }),
     ],
     prerequisites: [
@@ -74,7 +77,13 @@ const planned = (overrides: Partial<ProgramContract> = {}): ProgramContract =>
       },
     ],
     decisions: [
-      { id: "D-01", question: "Which?", options: ["a", "b"], answer: "a", touches: "all" },
+      {
+        id: "D-01",
+        question: "Which?",
+        options: ["a", "b"],
+        answer: "a",
+        touches: "all",
+      },
     ],
     ...overrides,
   });
@@ -104,14 +113,26 @@ describe("globsMayOverlap", () => {
 
 describe("scopesOverlap", () => {
   it("is cleared by an exclude that covers the other scope's include", () => {
-    const wide = { summary: "w", includes: ["src/**"], excludes: [] as string[] };
-    const narrow = { summary: "n", includes: ["src/api/**"], excludes: [] as string[] };
+    const wide = {
+      summary: "w",
+      includes: ["src/**"],
+      excludes: [] as string[],
+    };
+    const narrow = {
+      summary: "n",
+      includes: ["src/api/**"],
+      excludes: [] as string[],
+    };
     expect(scopesOverlap(wide, narrow)).toBe(true);
     expect(scopesOverlap({ ...wide, excludes: ["src/api/**"] }, narrow)).toBe(false);
   });
 
   it("is not cleared by an exclude that covers only part of the intersection", () => {
-    const a = { summary: "a", includes: ["src/**"], excludes: ["src/api/v1/**"] };
+    const a = {
+      summary: "a",
+      includes: ["src/**"],
+      excludes: ["src/api/v1/**"],
+    };
     const b = { summary: "b", includes: ["src/api/**"], excludes: [] };
     expect(scopesOverlap(a, b)).toBe(true);
   });
@@ -139,7 +160,9 @@ describe("independentOverlaps", () => {
 
 describe("checkPlan (SC-P7-03)", () => {
   it("answers READY for a whole plan", () => {
-    expect(checkPlan(planned(), splitPlanSections(PLAN))).toEqual({ ready: true });
+    expect(checkPlan(planned(), splitPlanSections(PLAN))).toEqual({
+      ready: true,
+    });
   });
 
   describe("the line is the base branch (D-02)", () => {
@@ -161,7 +184,10 @@ describe("checkPlan (SC-P7-03)", () => {
       // The schema refuses this at parse; checkPlan still names it for a contract built around it.
       const contract = {
         ...onLine("nightshift/develop", "nightshift/develop"),
-        line: { branch: "nightshift/develop", promote: { to: "nightshift/develop" } },
+        line: {
+          branch: "nightshift/develop",
+          promote: { to: "nightshift/develop" },
+        },
       };
       expect(kinds(contract)).toEqual(["promote_to_line"]);
       const result = checkPlan(contract, splitPlanSections(PLAN));
@@ -177,10 +203,48 @@ describe("checkPlan (SC-P7-03)", () => {
     });
   });
 
+  describe("a program that holds at the line's door", () => {
+    const base = planned().repository;
+    const message = (contract: ProgramContract): string => {
+      const result = checkPlan(contract, splitPlanSections(PLAN));
+      return !result.ready ? (result.reasons[0]?.message ?? "") : "";
+    };
+
+    it("refuses hold with no line, naming the fix", () => {
+      const contract = planned({ lineEntry: "hold" });
+      expect(kinds(contract)).toEqual(["hold_without_line"]);
+      expect(message(contract)).toContain(
+        "add `line` to nightshift.config.json, or remove lineEntry",
+      );
+    });
+
+    it("refuses entry inside the contract's line, pointing at lineEntry", () => {
+      const contract = planned({
+        line: { branch: "nightshift/develop", entry: "hold" },
+        repository: { ...base, baseBranch: "nightshift/develop" },
+      });
+      expect(kinds(contract)).toEqual(["line_entry_in_line"]);
+      expect(message(contract)).toContain("`lineEntry`");
+    });
+
+    it("passes hold with a line, and flow or absent without one", () => {
+      const line = { branch: "nightshift/develop" };
+      const repository = { ...base, baseBranch: "nightshift/develop" };
+      expect(kinds(planned({ lineEntry: "hold", line, repository }))).toEqual([]);
+      expect(kinds(planned({ lineEntry: "flow" }))).toEqual([]);
+      expect(kinds(planned())).toEqual([]);
+    });
+  });
+
   describe("a step's time against the wall clock (P19)", () => {
     const withTime = (wallClock: number | undefined, where: "verification" | "setup") => {
       const base = planned();
-      const step = { id: "trial", command: "x", timeoutSeconds: 5400, cleanupSeconds: 2700 };
+      const step = {
+        id: "trial",
+        command: "x",
+        timeoutSeconds: 5400,
+        cleanupSeconds: 2700,
+      };
       return planned({
         costPolicy: { ...base.costPolicy, maxWallClockSeconds: wallClock },
         ...(where === "setup" ? { setup: [step] } : { verification: [...base.verification, step] }),
@@ -206,7 +270,10 @@ describe("checkPlan (SC-P7-03)", () => {
       const contract = withTime(5500, "setup");
       const [step] = contract.setup ?? [];
       const result = checkPlan(
-        { ...contract, setup: [{ id: "install", command: "x", timeoutSeconds: 5490 }] },
+        {
+          ...contract,
+          setup: [{ id: "install", command: "x", timeoutSeconds: 5490 }],
+        },
         splitPlanSections(PLAN),
       );
       expect(step?.id).toBe("trial");
@@ -280,8 +347,20 @@ describe("checkPlan (SC-P7-03)", () => {
   it("refuses a prerequisite with no remediation, no verifyCommand, or no strand", () => {
     const contract = planned({
       prerequisites: [
-        { id: "HP-01", description: "d", remediation: " ", verifyCommand: "", status: "pending" },
-        { id: "HP-02", description: "d", remediation: "r", verifyCommand: "v", status: "pending" },
+        {
+          id: "HP-01",
+          description: "d",
+          remediation: " ",
+          verifyCommand: "",
+          status: "pending",
+        },
+        {
+          id: "HP-02",
+          description: "d",
+          remediation: "r",
+          verifyCommand: "v",
+          status: "pending",
+        },
       ],
     });
     expect(kinds(contract)).toEqual([
@@ -293,7 +372,14 @@ describe("checkPlan (SC-P7-03)", () => {
 
   it("refuses an unanswered decision", () => {
     const contract = planned({
-      decisions: [{ id: "D-01", question: "Which?", options: ["a", "b"], touches: ["S-01"] }],
+      decisions: [
+        {
+          id: "D-01",
+          question: "Which?",
+          options: ["a", "b"],
+          touches: ["S-01"],
+        },
+      ],
     });
     expect(kinds(contract)).toEqual(["unanswered_decision"]);
   });
@@ -348,7 +434,10 @@ describe("strand gating and the cone", () => {
   // S-01 ← S-02 ← S-04, S-01 ← S-03, S-05 alone.
   const contract = planned({
     strands: [
-      strand("S-01", ["src/a/**"], { successCriteria: ["SC-01"], prerequisites: ["HP-01"] }),
+      strand("S-01", ["src/a/**"], {
+        successCriteria: ["SC-01"],
+        prerequisites: ["HP-01"],
+      }),
       strand("S-02", ["src/b/**"], { dependsOn: ["S-01"] }),
       strand("S-03", ["src/c/**"], { dependsOn: ["S-01"] }),
       strand("S-04", ["src/d/**"], { dependsOn: ["S-02"] }),
@@ -358,12 +447,17 @@ describe("strand gating and the cone", () => {
 
   it("holds a strand until everything it depends on has succeeded", () => {
     expect(mayStartStrand(contract, {}, "S-01")).toEqual({ start: true });
-    expect(mayStartStrand(contract, {}, "S-02")).toEqual({ start: false, waitingFor: ["S-01"] });
+    expect(mayStartStrand(contract, {}, "S-02")).toEqual({
+      start: false,
+      waitingFor: ["S-01"],
+    });
     expect(mayStartStrand(contract, { "S-01": "running" }, "S-02")).toEqual({
       start: false,
       waitingFor: ["S-01"],
     });
-    expect(mayStartStrand(contract, { "S-01": "succeeded" }, "S-02")).toEqual({ start: true });
+    expect(mayStartStrand(contract, { "S-01": "succeeded" }, "S-02")).toEqual({
+      start: true,
+    });
   });
 
   it("does not start a strand twice", () => {
@@ -382,7 +476,13 @@ describe("strand gating and the cone", () => {
 
   it("counts a carried-over strand as succeeded, so what depends on it may start", () => {
     const outcomes = strandOutcomes(
-      [{ strandId: "S-03", status: "running", createdAt: "2026-10-07T00:00:00.000Z" }],
+      [
+        {
+          strandId: "S-03",
+          status: "running",
+          createdAt: "2026-10-07T00:00:00.000Z",
+        },
+      ],
       [{ strandId: "S-01" }],
     );
     expect(outcomes).toEqual({ "S-01": "succeeded", "S-03": "running" });
@@ -390,7 +490,13 @@ describe("strand gating and the cone", () => {
     // An attempt in this run, which nothing should make, would stand instead.
     expect(
       strandOutcomes(
-        [{ strandId: "S-01", status: "failed", createdAt: "2026-10-07T00:00:00.000Z" }],
+        [
+          {
+            strandId: "S-01",
+            status: "failed",
+            createdAt: "2026-10-07T00:00:00.000Z",
+          },
+        ],
         [{ strandId: "S-01" }],
       ),
     ).toEqual({ "S-01": "failed" });
@@ -480,7 +586,12 @@ describe("stories (P14, SC-P14-02)", () => {
     const contract = planned({
       stories: [
         { id: "US-01", who: " ", problem: "It is broken.", outcome: "" },
-        { id: "US-02", who: "Someone", problem: "Something.", outcome: "Better." },
+        {
+          id: "US-02",
+          who: "Someone",
+          problem: "Something.",
+          outcome: "Better.",
+        },
       ],
       successCriteria: [
         { id: "SC-01", outcome: "one", serves: ["US-01"] },
@@ -502,8 +613,14 @@ describe("stories (P14, SC-P14-02)", () => {
       "criterion_serves_no_story",
       "unknown_story",
     ]);
-    expect(result.reasons[0]).toMatchObject({ storyId: "US-01", missing: ["who", "outcome"] });
-    expect(result.reasons[3]).toMatchObject({ criterionId: "SC-03", storyId: "US-09" });
+    expect(result.reasons[0]).toMatchObject({
+      storyId: "US-01",
+      missing: ["who", "outcome"],
+    });
+    expect(result.reasons[3]).toMatchObject({
+      criterionId: "SC-03",
+      storyId: "US-09",
+    });
   });
 });
 
@@ -522,8 +639,16 @@ describe("the human's words (P14, SC-P14-03)", () => {
     harness: "claude",
     sessionId: "s-1",
     messages: [
-      { index: 1, role: "human" as const, text: "hi. I want   the median,\ntested — soon" },
-      { index: 2, role: "assistant" as const, text: "You said: I want the mean, tested" },
+      {
+        index: 1,
+        role: "human" as const,
+        text: "hi. I want   the median,\ntested — soon",
+      },
+      {
+        index: 2,
+        role: "assistant" as const,
+        text: "You said: I want the mean, tested",
+      },
     ],
   };
   const kept = keepMessages(emptyConversation("p1"), session, [1, 2]);
@@ -533,7 +658,9 @@ describe("the human's words (P14, SC-P14-03)", () => {
   });
 
   it("accepts a quote the human said, differing only in whitespace", () => {
-    expect(checkPlan(quoting(), splitPlanSections(PLAN), kept)).toEqual({ ready: true });
+    expect(checkPlan(quoting(), splitPlanSections(PLAN), kept)).toEqual({
+      ready: true,
+    });
   });
 
   it("refuses a quote the human did not say, even one the assistant did", () => {
@@ -552,7 +679,10 @@ describe("the human's words (P14, SC-P14-03)", () => {
     expect(result.ready).toBe(false);
     if (result.ready) return;
     expect(result.reasons).toEqual([
-      expect.objectContaining({ kind: "quote_not_found", quote: "I want the mean, tested" }),
+      expect.objectContaining({
+        kind: "quote_not_found",
+        quote: "I want the mean, tested",
+      }),
     ]);
   });
 
@@ -566,10 +696,17 @@ describe("planHash over P14's fields", () => {
   it("moves with a story, and not with the kept conversation", () => {
     const contract = planned();
     const before = planHash(contract, PLAN, fake);
-    const conversation = { uri: "s3://b/c", sha256: "c".repeat(64), sizeBytes: 3 };
+    const conversation = {
+      uri: "s3://b/c",
+      sha256: "c".repeat(64),
+      sizeBytes: 3,
+    };
     expect(planHash(planned({ conversation }), PLAN, fake)).toEqual(before);
     const reworded = planned({
-      stories: (contract.stories ?? []).map((story) => ({ ...story, outcome: "Something else." })),
+      stories: (contract.stories ?? []).map((story) => ({
+        ...story,
+        outcome: "Something else.",
+      })),
     });
     expect(planHash(reworded, PLAN, fake).hash).not.toBe(before.hash);
   });
@@ -603,7 +740,11 @@ describe("runSettles (A-63)", () => {
   const strandNode = (strandId: string, status: "integrated" | "failed") => {
     const jobContractId = f.ids.next("job");
     return {
-      node: makeNode(f, root.executionNodeId, { kind: "sub-program", status, jobContractId }),
+      node: makeNode(f, root.executionNodeId, {
+        kind: "sub-program",
+        status,
+        jobContractId,
+      }),
       entry: [jobContractId as string, strandId] as const,
     };
   };
@@ -629,11 +770,23 @@ describe("runSettles (A-63)", () => {
         nodes: [root, a.node, b.node],
         strandOfJob: new Map([a.entry, b.entry]),
       }),
-    ).toMatchObject({ settles: false, why: expect.stringContaining("S-02 (failed)") });
+    ).toMatchObject({
+      settles: false,
+      why: expect.stringContaining("S-02 (failed)"),
+    });
     expect(
-      runSettles({ program, nodes: [root, a.node], strandOfJob: new Map([a.entry]) }),
-    ).toMatchObject({ settles: false, why: expect.stringContaining("S-02 (never delegated)") });
-    const deferred = makeNode(f, a.node.executionNodeId, { status: "deferred" });
+      runSettles({
+        program,
+        nodes: [root, a.node],
+        strandOfJob: new Map([a.entry]),
+      }),
+    ).toMatchObject({
+      settles: false,
+      why: expect.stringContaining("S-02 (never delegated)"),
+    });
+    const deferred = makeNode(f, a.node.executionNodeId, {
+      status: "deferred",
+    });
     expect(
       runSettles({
         program,
@@ -646,7 +799,11 @@ describe("runSettles (A-63)", () => {
 
   it("never settles an unplanned run", () => {
     expect(
-      runSettles({ program: makeProgramContract(f), nodes: [root], strandOfJob: new Map() }),
+      runSettles({
+        program: makeProgramContract(f),
+        nodes: [root],
+        strandOfJob: new Map(),
+      }),
     ).toMatchObject({ settles: false, why: "the run follows no plan" });
   });
 });

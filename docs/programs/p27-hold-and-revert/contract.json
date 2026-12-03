@@ -1,0 +1,370 @@
+{
+  "schemaVersion": 1,
+  "projectId": "proj_01M49RRHPS6B770S9G5HDCPSD2",
+  "programId": "prog_01M8VXWSGNWJ823BPF6GHJWGHQ",
+  "objective": "A program can hold at the line's door: it builds, verifies and publishes its branch as usual, and its work reaches the line only when the owner accepts it, or never when they discard it. A program already on the line can be reverted off it: the line's run takes its work out, repairs and checks the line, pushes it, and reports what happened; the program then waits at the door like a held one and can be accepted back. The line holds only accepted work. The authority is the plan document stored with this contract.",
+  "repository": {
+    "url": "https://github.com/wildorder/nightshift.git",
+    "baseBranch": "main",
+    "programBranch": "program/p27-hold-and-revert"
+  },
+  "successCriteria": [
+    {
+      "id": "SC-01",
+      "outcome": "A program planned to hold runs to its end and publishes its program branch, and the line does not move: nothing of it is queued, composed or shown in the promotion pull request, and nightshift line status and the run's report say it is waiting for a decision, since when, and on which branch.",
+      "serves": [
+        "US-01"
+      ]
+    },
+    {
+      "id": "SC-02",
+      "outcome": "nightshift line accept sends a waiting program's work to the line, where it is composed and checked like any other and a conflict is resolved once, on the line; nightshift line discard records a no with its reason, and that work never reaches the line while its branch stays at GitHub.",
+      "serves": [
+        "US-01"
+      ]
+    },
+    {
+      "id": "SC-03",
+      "outcome": "A project that never asks for hold behaves exactly as it does today; a project can make hold its default in nightshift.config.json, and a plan can say otherwise for one program.",
+      "serves": [
+        "US-01"
+      ]
+    },
+    {
+      "id": "SC-04",
+      "outcome": "nightshift line revert with a reason returns at once, and the line's run takes every part of that program off the line in one new commit, checks the result with the line's checks and pushes it; when taking it out conflicts with later work or the checks fail without it, a line repair job fixes the line and the revert still completes.",
+      "serves": [
+        "US-02"
+      ]
+    },
+    {
+      "id": "SC-05",
+      "outcome": "The line run's report, nightshift line status and the promotion pull request say what a revert did: which program was taken off, by whom and why, and, when a repair was needed, what it changed and which other programs' work it touched; the promotion pull request no longer lists the program as promoted.",
+      "serves": [
+        "US-02"
+      ]
+    },
+    {
+      "id": "SC-06",
+      "outcome": "A reverted program waits at the door like a held one: its later published work does not reach the line, and nightshift line accept brings it back together with any newer work on its branch.",
+      "serves": [
+        "US-02"
+      ]
+    },
+    {
+      "id": "SC-07",
+      "outcome": "The architecture record, the skills and AGENTS.md say how a program holds, how it is accepted or discarded, how a program is reverted off the line and brought back, and that a revert repairs and reports.",
+      "serves": [
+        "US-01",
+        "US-02"
+      ]
+    }
+  ],
+  "constraints": [
+    "A project with no line, and a program that does not hold on a line nobody reverts, behave exactly as they do today.",
+    "Every new field on a stored record or a contract is optional with no default, so every record and contract written before this program parses to what it was and a contract that does not hold keeps its plan hash.",
+    "Only a person may accept, discard or revert; no execution token may.",
+    "Only the publisher Lambda writes to GitHub (D-P10-22), and Nightshift never force-pushes the line: a revert is a new commit on it.",
+    "A verified commit is never rewritten: a program's branch and its commits stay as they were published.",
+    "Nothing in this program changes a project repository other than this one.",
+    "Windows keeps working: nothing added assumes a POSIX shell or path."
+  ],
+  "scope": {
+    "includes": [
+      "packages/**",
+      "apps/**",
+      "test/**",
+      "docs/**",
+      "skills/**",
+      "AGENTS.md"
+    ],
+    "excludes": [
+      "infra/**"
+    ],
+    "forbiddenActions": [
+      "deploy any stack",
+      "build a runner image",
+      "push to main",
+      "edit another program's documents under docs/programs/",
+      "change any repository other than this one"
+    ]
+  },
+  "setup": [
+    {
+      "id": "install",
+      "command": "npm ci --prefer-offline"
+    }
+  ],
+  "verification": [
+    {
+      "id": "build",
+      "command": "npm run build"
+    },
+    {
+      "id": "typecheck",
+      "command": "npm run typecheck"
+    },
+    {
+      "id": "lint",
+      "command": "npm run lint"
+    },
+    {
+      "id": "test",
+      "command": "npm run test"
+    },
+    {
+      "id": "synth",
+      "command": "npm --workspace @nightshift/cdk run synth"
+    },
+    {
+      "id": "sterility",
+      "command": "npm run check:sterility"
+    }
+  ],
+  "modelPolicy": {
+    "allowedProviders": [
+      "anthropic",
+      "openai"
+    ],
+    "allowedModels": [],
+    "forbiddenModels": []
+  },
+  "examinationPolicy": {
+    "low": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    },
+    "medium": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    },
+    "high": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    }
+  },
+  "delegationLimits": {
+    "maxDepth": 2,
+    "maxConcurrency": 2
+  },
+  "costPolicy": {},
+  "defaultRisk": "medium",
+  "createdAt": "2026-12-02T00:00:00Z",
+  "status": "ratified",
+  "stories": [
+    {
+      "id": "US-01",
+      "who": "An owner whose line is a development or staging branch that promotes to main, and who builds some work in order to decide whether to ship it",
+      "problem": "Every program's work reaches the line as it lands, so work they are only trying out sits in the same promotion pull request as work that must ship, and they audit the line by hand before every merge.",
+      "outcome": "A program they have not decided on waits on its own branch, where they can look at it; it reaches the line when they accept it and never if they discard it, so the line and its promotion pull request hold only work they said yes to.",
+      "words": [
+        "there will be nightshift work that is spun up in order to see and make a decision - not after a decision",
+        "so there's some crazy stuff I'm just trying out, but other stuff that's mission critical. they're all landing in one PR"
+      ]
+    },
+    {
+      "id": "US-02",
+      "who": "The same owner, when a program that already reached the line should not ship",
+      "problem": "Nothing can take a program back off the line. They either ship it with everything else or untangle it by hand.",
+      "outcome": "One command takes the program off the line. Nightshift repairs and checks the line without it and reports what it did; the program's work is kept and can be accepted back later.",
+      "words": [
+        "i'm actually going through an audit now on a bunch of nightshift work on foodfly to figure out if there's any speculative work we'd be shipping to main"
+      ]
+    }
+  ],
+  "strands": [
+    {
+      "id": "S-01",
+      "name": "The door: hold, accept, discard",
+      "scope": {
+        "summary": "The hold setting in the config and contract, the door on the line record and its rules, the publisher's choice between queueing and holding, the accept and discard operations and commands, line status, the run report's line reach, the Studio's line row, and their tests",
+        "includes": [
+          "packages/contracts/**",
+          "packages/core/src/**",
+          "packages/persistence/**",
+          "apps/api/src/**",
+          "apps/cli/src/**",
+          "apps/studio/src/**",
+          "test/src/line/**",
+          "test/src/planning/**",
+          "test/src/cli/**"
+        ],
+        "excludes": []
+      },
+      "acceptance": [
+        "nightshift.config.json accepts a project default of hold or flow for its line, and a contract can state either for its program; absent means flow; plan check refuses hold for a project with no line, with the fix in the message",
+        "A contract that does not hold has the plan hash it has today (the golden hash test still passes)",
+        "When a holding program's branch is published, nothing is queued to the line; the line record's door has one entry for the program with its newest published head and since when",
+        "nightshift line accept <program> queues the program's newest published head, starts the line's run, and from then on the program's later publications flow; it answers what it queued and what the line's run is doing",
+        "nightshift line discard <program> --reason records who, when and why; the program leaves the waiting list, its later publications are not queued, and its branch is untouched; a discarded program can still be accepted later",
+        "Accept and discard are refused for an execution token, for a program that is not waiting, and for a program of another project, each with a reason",
+        "nightshift line status lists what waits at the door with its program name, branch, head and age, and what was discarded; the run report's line reach says 'waiting for a decision' for a held run; the Studio's line row shows the count waiting",
+        "A line record and a contract written before this program parse unchanged, and the line end-to-end test passes unchanged for a program that does not hold",
+        "Tests cover the rules in core, the publisher (flow, hold, accepted then published again, discarded then published again), the operations and their authorisation cells, the CLI commands, and a held program accepted and one discarded in the line end-to-end test",
+        "build, typecheck, lint, test, synth and sterility are green"
+      ],
+      "successCriteria": [
+        "SC-01",
+        "SC-02",
+        "SC-03"
+      ],
+      "dependsOn": [],
+      "prerequisites": []
+    },
+    {
+      "id": "S-02",
+      "name": "Revert, and coming back",
+      "scope": {
+        "summary": "The revert request on the line record and its rules, the composer's revert and return on the line's machine with its repair, the settlement and its events, the revert operation and command, the promotion pull request body, line status, the line run's report, and their tests",
+        "includes": [
+          "packages/contracts/**",
+          "packages/core/src/**",
+          "packages/persistence/**",
+          "packages/execution/src/line/**",
+          "packages/execution/src/git/**",
+          "apps/api/src/**",
+          "apps/mcp/src/runner/**",
+          "apps/cli/src/**",
+          "apps/studio/src/**",
+          "test/src/line/**",
+          "test/src/cli/**"
+        ],
+        "excludes": []
+      },
+      "acceptance": [
+        "nightshift line revert <program> --reason <why> is refused without a reason, for a program with nothing on the line, and for an execution token; otherwise it records the request with who, when and why, starts the line's run and returns at once saying so",
+        "The line's run takes every merge of that program off the line, newest first, as one new commit whose subject names the program, and never rewrites or force-pushes the line or touches the program's branch",
+        "The reverted line is checked with the line's checks before it is pushed; a conflict while taking the work out, or a failing check afterwards, starts a line repair job under the existing repair budget, and its result is checked the same way",
+        "A revert settles as a composition that names the program reverted, the commits taken out, who asked and why, its verification, and its repair when there was one; a revert whose repairs are all spent is parked with its reason and line requeue retries it",
+        "A reverted program is at the door (S-01): its later publications are not queued; nightshift line accept brings its work back as a new commit, then composes any newer head of its branch, checked and repaired like any entry",
+        "The promotion pull request body does not list a reverted program as promoted and says, in its own section, what was reverted off the line, by whom and why, and whether a repair was needed",
+        "The line run's report has a section per revert: the program, the commits taken out, the verification, and for a repair its decision, the files it changed and the other programs whose merges last touched those files",
+        "nightshift line status shows a revert that is queued, in progress, done or parked, and lists a reverted program among those waiting at the door",
+        "Tests cover: an independent program reverted cleanly; a program reverted that later work depends on, repaired; a program with two ranges on the line; a program whose range was itself a repaired one; revert then accept back, with and without a newer head; the body, status and report text; the authorisation cells; all against real git in the line end-to-end test",
+        "build, typecheck, lint, test, synth and sterility are green"
+      ],
+      "successCriteria": [
+        "SC-04",
+        "SC-05",
+        "SC-06"
+      ],
+      "dependsOn": [
+        "S-01"
+      ],
+      "prerequisites": []
+    },
+    {
+      "id": "S-03",
+      "name": "Saying it: architecture, skills, AGENTS.md",
+      "scope": {
+        "summary": "The architecture record, the three skills and AGENTS.md where they describe the line and planning",
+        "includes": [
+          "docs/architecture.md",
+          "skills/**",
+          "AGENTS.md"
+        ],
+        "excludes": []
+      },
+      "acceptance": [
+        "docs/architecture.md records the door (hold, accept, discard) as row A-72 and revert and return as row A-73, each naming what it amends in A-69 and A-70 and what was rejected",
+        "The plan-program skill tells a planner to ask whether a program holds, how to state it in the contract, and that held work is built on only after it is accepted; the run-program and nightshift skills and AGENTS.md say how held work is accepted or discarded, how a program is reverted and brought back, and that a revert repairs and reports",
+        "build, typecheck, lint, test, synth and sterility are green"
+      ],
+      "successCriteria": [
+        "SC-07"
+      ],
+      "dependsOn": [],
+      "prerequisites": []
+    }
+  ],
+  "prerequisites": [],
+  "decisions": [
+    {
+      "id": "D-01",
+      "question": "A program is reverted off the line and taking it out conflicts with later work, or the line's checks fail without it. What does Nightshift do?",
+      "options": [
+        "Repair on the line: a line repair job fixes the line so the revert completes, and the report says what it changed",
+        "Refuse and report: the revert is not pushed, and Nightshift names the checks that failed and the later programs involved"
+      ],
+      "leaning": "Refuse and report: the revert is not pushed, and Nightshift names the checks that failed and the later programs involved",
+      "answer": "Repair on the line: a line repair job fixes the line so the revert completes, and the report says what it changed",
+      "rationale": "The owner, 2026-12-02: a revert takes a while to find out what downstream work it affects, and refusing the whole revert twenty minutes after the command is the wrong experience; repair it automatically, then report what happened.",
+      "touches": [
+        "S-02",
+        "S-03"
+      ]
+    },
+    {
+      "id": "D-02",
+      "question": "A reverted program's work is kept on its branch. How is it brought back to the line?",
+      "options": [
+        "The same as a held program: it waits at the door and nightshift line accept brings it back",
+        "A separate nightshift line restore command with its own state"
+      ],
+      "leaning": "The same as a held program: it waits at the door and nightshift line accept brings it back",
+      "answer": "The same as a held program: it waits at the door and nightshift line accept brings it back",
+      "rationale": "One concept, work waiting at the door, and one list to read. The owner's choice, 2026-12-02.",
+      "touches": [
+        "S-01",
+        "S-02",
+        "S-03"
+      ]
+    },
+    {
+      "id": "D-03",
+      "question": "Is hold chosen per program when it is planned, with a project default, and is the default for a project that says nothing hold or flow?",
+      "options": [
+        "Per program at plan time, a project default in the config, and flow when nothing is said",
+        "Hold when nothing is said"
+      ],
+      "leaning": "Per program at plan time, a project default in the config, and flow when nothing is said",
+      "answer": "Per program at plan time, a project default in the config, and flow when nothing is said",
+      "rationale": "It has to be known before a run starts, because work reaches the line in parts while the run is going; flow as the default leaves every existing project unchanged. Agreed with the owner on 2026-12-01 and ratified with the direction on 2026-12-02.",
+      "touches": [
+        "S-01",
+        "S-03"
+      ]
+    }
+  ],
+  "outOfScope": [
+    "Picking selected programs off the line into a release; a second or experimental line; a pull request per candidate",
+    "Building or triggering a sandbox or preview deployment of a held program's branch: the report names the branch and the project deploys it",
+    "Starting a program from another program's held branch: programs start from the line, so held work is built on only after it is accepted",
+    "Holding or accepting single strands of a program: a program holds or flows whole",
+    "Accept, discard and revert buttons in the Studio: it shows what waits and what was reverted, and the actions are the CLI's",
+    "Checking that unfinished work on the line is unreachable (PK-23), snapshots, verify on demand and release candidates (M2)"
+  ],
+  "planHash": "e278aebcf8809e8f866b15e964a4e26810368f26963045a3f664feee67bc0bda",
+  "planDocument": {
+    "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M8VXWSGNWJ823BPF6GHJWGHQ/b54268582c12850800a005b6aecc945f02be0fd9384bd8a1a920874f2bde11a9.md",
+    "sha256": "b54268582c12850800a005b6aecc945f02be0fd9384bd8a1a920874f2bde11a9",
+    "sizeBytes": 16103
+  },
+  "conversation": {
+    "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M8VXWSGNWJ823BPF6GHJWGHQ/d6b16c2e49d90e4da889df7297605df01b3e0ea29cbb338cc8be8bb52b277845.md",
+    "sha256": "d6b16c2e49d90e4da889df7297605df01b3e0ea29cbb338cc8be8bb52b277845",
+    "sizeBytes": 33338
+  },
+  "ratifications": [
+    {
+      "planHash": "e278aebcf8809e8f866b15e964a4e26810368f26963045a3f664feee67bc0bda",
+      "planDocument": {
+        "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M8VXWSGNWJ823BPF6GHJWGHQ/b54268582c12850800a005b6aecc945f02be0fd9384bd8a1a920874f2bde11a9.md",
+        "sha256": "b54268582c12850800a005b6aecc945f02be0fd9384bd8a1a920874f2bde11a9",
+        "sizeBytes": 16103
+      },
+      "conversation": {
+        "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M8VXWSGNWJ823BPF6GHJWGHQ/d6b16c2e49d90e4da889df7297605df01b3e0ea29cbb338cc8be8bb52b277845.md",
+        "sha256": "d6b16c2e49d90e4da889df7297605df01b3e0ea29cbb338cc8be8bb52b277845",
+        "sizeBytes": 33338
+      },
+      "ratifiedAt": "2026-12-02T19:03:16.727Z"
+    }
+  ]
+}

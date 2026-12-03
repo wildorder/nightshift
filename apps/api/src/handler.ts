@@ -52,9 +52,13 @@ import { getJobContract, listJobContracts, putJobContract } from "./operations/j
 import {
   createLineBundleUploadUrl,
   getLine,
+  postLineAccept,
   postLineAttempt,
+  postLineDiscard,
   postLinePush,
   postLineRequeue,
+  postLineRevert,
+  postLineRevertAttempt,
   postLineSettle,
   takeLineBatch,
 } from "./operations/line.js";
@@ -180,6 +184,34 @@ export const ROUTES: readonly Route[] = [
     operation: "line.requeue",
     query: LINE_QUERY,
     handler: postLineRequeue,
+  },
+  {
+    method: "POST",
+    path: `${LINE}/accept`,
+    operation: "line.accept",
+    query: LINE_QUERY,
+    handler: postLineAccept,
+  },
+  {
+    method: "POST",
+    path: `${LINE}/discard`,
+    operation: "line.discard",
+    query: LINE_QUERY,
+    handler: postLineDiscard,
+  },
+  {
+    method: "POST",
+    path: `${LINE}/revert`,
+    operation: "line.revert",
+    query: LINE_QUERY,
+    handler: postLineRevert,
+  },
+  {
+    method: "POST",
+    path: `${LINE}/revert-attempt`,
+    operation: "line.revert_attempt",
+    query: LINE_QUERY,
+    handler: postLineRevertAttempt,
   },
 
   // An organisation's routing and examination policy (P8, D-P8-02).
