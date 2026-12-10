@@ -41,7 +41,8 @@ export const principalFrom = (event: ApiEvent): RequestPrincipal | undefined => 
   }
   const execution = PrincipalSchema.safeParse(parsed);
   // A line owner's principal (Pipkin M1b) arrives like an execution's; `enforce` refuses it.
-  if (execution.success && execution.data.kind !== "user") return execution.data;
+  // A scoped token is not an execution: it is admitted by its own route, not here.
+  if (execution.success && execution.data.kind === "execution") return execution.data;
   const user = UserTokenLikeSchema.safeParse(parsed);
   if (!user.success) return undefined;
   // Rebuilt rather than spread: `exactOptionalPropertyTypes` distinguishes an

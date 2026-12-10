@@ -368,8 +368,14 @@ const readMarker = async (directory: string): Promise<number | undefined> => {
 const planningOf = (session: Session): PlanningClient =>
   createHttpPlanning({ transport: session.transport });
 
-const principalOf = (author: { readonly kind: string; readonly id?: string }): string =>
-  author.id === undefined ? author.kind : `${author.kind} ${author.id}`;
+const principalOf = (author: {
+  readonly kind: string;
+  readonly id?: string;
+  readonly name?: string;
+}): string => {
+  const label = author.kind === "scoped" ? author.name : author.id;
+  return label === undefined ? author.kind : `${author.kind} ${label}`;
+};
 
 const actOf = (act: { readonly kind: string; readonly decisionId?: string }): string =>
   act.kind === "answer" ? `answer ${act.decisionId}` : act.kind;
