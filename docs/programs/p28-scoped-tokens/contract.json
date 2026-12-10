@@ -1,0 +1,387 @@
+{
+  "schemaVersion": 1,
+  "projectId": "proj_01M49RRHPS6B770S9G5HDCPSD2",
+  "programId": "prog_01M9F75GF1YFCQMW69T53VRG23",
+  "objective": "A person in an organisation can issue a named, scoped token for chosen projects. An agent outside Nightshift holding it can write and check plans for those projects, mark a draft ready for the owner and read everything those projects record, and can do nothing else: it never ratifies, runs, answers a decision or reaches another project. A plan a token wrote is approved only by a person naming the version they read.",
+  "repository": {
+    "url": "https://github.com/wildorder/nightshift.git",
+    "baseBranch": "main",
+    "programBranch": "program/p28-scoped-tokens"
+  },
+  "successCriteria": [
+    {
+      "id": "SC-01",
+      "outcome": "A signed-in person creates a token for their organisation by giving it a name, one or more of the organisation's projects and an expiry (a duration, or never; 90 days when they give none), from the CLI and from the Studio. The token's secret is shown once, at creation, and nothing can read it back. They can list the organisation's tokens (name, projects, who created it and when, when it expires, whether it is revoked) and revoke one, from both places.",
+      "serves": [
+        "US-01"
+      ]
+    },
+    {
+      "id": "SC-02",
+      "outcome": "A caller holding only the token and the API endpoint in its environment, with no profile and no sign-in, runs `nightshift plan put`, `plan show`, `plan check` and `plan conversation` for a granted project and marks the draft as awaiting its owner. Each version and act it writes records the token as its author, and the CLI and the Studio show that author by the token's name.",
+      "serves": [
+        "US-01",
+        "US-03"
+      ]
+    },
+    {
+      "id": "SC-03",
+      "outcome": "Under the token, every read the CLI's read commands and the MCP server's read tools make for a granted project succeeds: a plan and its versions, a program's status, a run's report, activity, decisions, verifications, examinations and measurements, the line's status, completion histories, and the body of a job transcript or verification log. A suite proves it by driving those commands and tools with the token, not with a person's session.",
+      "serves": [
+        "US-02"
+      ]
+    },
+    {
+      "id": "SC-04",
+      "outcome": "The token is refused everything else, and a test walks every operation to prove it: ratifying, creating or changing a run, dispatching, pausing, resuming or cancelling, answering a decision, requesting changes, declining, reversing a decision or ruling, every line act, feedback, completion writes, secrets, the organisation's config, credentials and GitHub installation, and creating, listing or revoking any token. A project it was not issued for, in its own organisation or another, is refused before any record is read, and listing projects returns only the granted ones.",
+      "serves": [
+        "US-01",
+        "US-02"
+      ]
+    },
+    {
+      "id": "SC-05",
+      "outcome": "A revoked token and an expired token are refused on the very next request, with no wait for a cache to lapse, and a refusal says the token is revoked or expired rather than that it is unknown.",
+      "serves": [
+        "US-01"
+      ]
+    },
+    {
+      "id": "SC-06",
+      "outcome": "When a plan's latest version was written by a token, `nightshift run` and `nightshift plan ratify` refuse to ratify it unless `--version <n>` names that version, and say who wrote it and when. If a newer version has been written since, the named one is refused as no longer the latest. A plan whose latest version a person wrote is ratified and run exactly as today, with no flag.",
+      "serves": [
+        "US-03"
+      ]
+    },
+    {
+      "id": "SC-07",
+      "outcome": "`nightshift whoami` under a token says it is a token and gives its name, the projects it reaches, and when it expires. A command the token may not run ends with a message that says the token may not do it and what its owner does instead, and never tells the caller to run `nightshift login`.",
+      "serves": [
+        "US-01"
+      ]
+    },
+    {
+      "id": "SC-08",
+      "outcome": "The plan-program skill, followed by an agent holding a token, ends a READY plan by marking it as awaiting its owner and giving the owner the version number and the Studio address of the plan, instead of asking to run it. `nightshift plan put` and `plan show` print that Studio address.",
+      "serves": [
+        "US-01",
+        "US-03"
+      ]
+    }
+  ],
+  "constraints": [
+    "Every existing caller behaves exactly as it does today: a person's session, a machine user, and every execution role keep the reach they have, and every stored record that names a user or an execution as its author parses to what it was.",
+    "A token's reach is decided in one place, `authorize` in `packages/core`, from a table that is exhaustive over `Operation`, and `enforce` in `apps/api` stays its only caller. No operation checks a token for itself.",
+    "What a token reaches (its projects, its role, whether it is revoked or expired) is read from its stored record on every request and never from the token's own claims or from the request.",
+    "A token's secret is never stored, logged, or returned by any route but the one that creates it.",
+    "A token cannot create, list or revoke a token, and no execution role can either.",
+    "Wherever an operation is a person's alone today (it checks for a user principal), a token is not a person.",
+    "Every new field on a stored record is optional with no default, and every store method exists on every adapter (memory, SQLite, DynamoDB, HTTP)."
+  ],
+  "scope": {
+    "includes": [
+      "packages/**",
+      "apps/**",
+      "test/**",
+      "docs/**",
+      "skills/**",
+      "AGENTS.md"
+    ],
+    "excludes": [],
+    "forbiddenActions": [
+      "deploy any stack",
+      "build a runner image",
+      "push to main",
+      "edit another program's documents under docs/programs/",
+      "change any repository other than this one",
+      "create a real token against a deployed control plane"
+    ]
+  },
+  "setup": [
+    {
+      "id": "install",
+      "command": "npm ci --prefer-offline"
+    }
+  ],
+  "verification": [
+    {
+      "id": "build",
+      "command": "npm run build"
+    },
+    {
+      "id": "typecheck",
+      "command": "npm run typecheck"
+    },
+    {
+      "id": "lint",
+      "command": "npm run lint"
+    },
+    {
+      "id": "test",
+      "command": "npm run test"
+    },
+    {
+      "id": "synth",
+      "command": "npm --workspace @nightshift/cdk run synth"
+    },
+    {
+      "id": "sterility",
+      "command": "npm run check:sterility"
+    }
+  ],
+  "modelPolicy": {
+    "allowedProviders": [
+      "anthropic",
+      "openai"
+    ],
+    "allowedModels": [],
+    "forbiddenModels": []
+  },
+  "examinationPolicy": {
+    "low": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    },
+    "medium": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    },
+    "high": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    }
+  },
+  "delegationLimits": {
+    "maxDepth": 2,
+    "maxConcurrency": 2
+  },
+  "costPolicy": {},
+  "defaultRisk": "medium",
+  "createdAt": "2026-12-10T05:35:13Z",
+  "status": "ratified",
+  "stories": [
+    {
+      "id": "US-01",
+      "who": "An owner who investigates problems with an agent that lives outside Nightshift, where their logs and data are, and wants what it finds turned into a program",
+      "problem": "Nothing they can give that agent fits. It cannot hold their sign-in (an agent cannot run `nightshift login`), a run's own agents are the only other callers that may write a plan, and a machine user's credential may do anything in the organisation, ratifying and running included. So the investigation ends in a conversation, and the owner writes the plan again by hand.",
+      "outcome": "They issue a named token for the projects they choose and put it in the agent's environment. The agent plans a program there with the plan-program skill, marks it ready and points them at it. The token cannot approve or run anything, expires when they said it would, and stops working the moment they revoke it.",
+      "words": [
+        "i want my deep dive agent (which runs claude code harness in ecs), to be able to write nightshift programs that I can review"
+      ]
+    },
+    {
+      "id": "US-02",
+      "who": "The same owner, asking that agent how work is going or what an earlier program did",
+      "problem": "The agent can see nothing Nightshift holds: not a running program's status, not a finished run's report, decisions, transcripts or logs, not an earlier plan. It answers from the repository alone.",
+      "outcome": "With the token the agent reads everything recorded for the projects it was issued for, live and past, and nothing of any other project.",
+      "words": [
+        "the deep diver could also check running program, or past program documentation... essentially i'd have a voice agent over the top of nightshift"
+      ]
+    },
+    {
+      "id": "US-03",
+      "who": "The same owner, approving a plan an agent wrote",
+      "problem": "`nightshift run` ratifies whatever version of a plan is latest. An agent that can write versions could put a new one after the owner read the last, and their run would approve a plan they never saw. They also cannot tell from a version's author which agent wrote it.",
+      "outcome": "When the latest version was written by a token, approving it means naming the version they read; a later one is not approved by accident. Every version and act says which token made it, by the name the owner gave it.",
+      "words": [
+        "if the latest plan was written by token, I should have to read the plan first"
+      ]
+    }
+  ],
+  "strands": [
+    {
+      "id": "S-01",
+      "name": "The scoped token in the control plane",
+      "scope": {
+        "summary": "The token's record, principal kind and claims, its access table and the reach rules, its store on every adapter, the routes that create, list, revoke and describe a token, the verifier and enforce, and the suites that hold all of it",
+        "includes": [
+          "packages/contracts/**",
+          "packages/core/**",
+          "packages/persistence/**",
+          "apps/api/**",
+          "test/**"
+        ],
+        "excludes": [
+          "test/src/cli/**"
+        ]
+      },
+      "acceptance": [
+        "A third principal kind exists beside user and execution, and `authorize` holds it to a table exhaustive over `Operation`; adding an operation without deciding what a token may do with it is a type error",
+        "A person creates, lists and revokes tokens for their own organisation through the API; the create response carries the secret once and no route returns it again",
+        "A request under a token is allowed only for a project its record grants, only for an operation its role's table grants, and only while the record is neither revoked nor expired, all read from the record on that request",
+        "Plan versions and acts written under a token store it as their author, with its name",
+        "Every operation that is a person's alone refuses a token",
+        "The local instance issues and accepts tokens as the deployed plane does",
+        "The build, typecheck and every existing suite pass with the new principal kind handled wherever a principal is matched"
+      ],
+      "successCriteria": [
+        "SC-01",
+        "SC-02",
+        "SC-03",
+        "SC-04",
+        "SC-05"
+      ],
+      "dependsOn": [],
+      "prerequisites": []
+    },
+    {
+      "id": "S-02",
+      "name": "Holding a token: the CLI, the MCP server and the skill",
+      "scope": {
+        "summary": "The CLI's token commands, a session from the environment, whoami and refusal messages under a token, the version a person names to approve a token-written plan, the Studio address the plan commands print, the MCP server's reads under a token, the plan-program skill and the documentation",
+        "includes": [
+          "apps/cli/**",
+          "apps/mcp/**",
+          "skills/**",
+          "test/src/cli/**",
+          "AGENTS.md",
+          "docs/architecture.md"
+        ],
+        "excludes": []
+      },
+      "acceptance": [
+        "`nightshift token create|list|revoke` work for a signed-in person, and create prints the secret once",
+        "Every CLI command opens its session from the API endpoint and token in the environment when both are set, with no profile",
+        "`nightshift whoami` and a refused command under a token read as SC-07 says",
+        "`nightshift run` and `nightshift plan ratify` hold a token-written latest version to `--version <n>` as SC-06 says",
+        "A suite drives the plan commands, the read commands and the MCP read tools under a token against the real handler",
+        "The plan-program skill says what an agent holding a token does at the end of planning, and the documentation records the third principal kind"
+      ],
+      "successCriteria": [
+        "SC-01",
+        "SC-02",
+        "SC-03",
+        "SC-06",
+        "SC-07",
+        "SC-08"
+      ],
+      "dependsOn": [
+        "S-01"
+      ],
+      "prerequisites": []
+    },
+    {
+      "id": "S-03",
+      "name": "The Studio: an organisation's tokens, and who wrote a version",
+      "scope": {
+        "summary": "A Studio page that lists, creates and revokes an organisation's tokens, and the token's name wherever the Studio shows a plan version's or act's author",
+        "includes": [
+          "apps/studio/**"
+        ],
+        "excludes": []
+      },
+      "acceptance": [
+        "A signed-in person sees their organisation's tokens in the Studio with name, projects, creator, expiry and revoked state, and can revoke one",
+        "Creating a token in the Studio shows its secret once, with a way to copy it, and the secret is gone from the page and from the browser's storage once the person leaves",
+        "The plan page shows a token-written version's or act's author as the token's name"
+      ],
+      "successCriteria": [
+        "SC-01",
+        "SC-02"
+      ],
+      "dependsOn": [
+        "S-01"
+      ],
+      "prerequisites": []
+    }
+  ],
+  "prerequisites": [],
+  "decisions": [
+    {
+      "id": "D-01",
+      "question": "What may a scoped token do inside the projects it is issued for?",
+      "options": [
+        "Plan and read everything: read all of its projects' records including job transcripts and verification logs, write plan versions and mark a draft ready; nothing else",
+        "Plan and read, without transcripts or logs",
+        "Two roles: a reader and a planner"
+      ],
+      "leaning": "Plan and read everything: read all of its projects' records including job transcripts and verification logs, write plan versions and mark a draft ready; nothing else",
+      "answer": "Plan and read everything: read all of its projects' records including job transcripts and verification logs, write plan versions and mark a draft ready; nothing else",
+      "rationale": "The deep diver is there to dig into why something happened, so it needs the transcripts and logs; one role keeps every authorization table one column wider, not two.",
+      "touches": "all"
+    },
+    {
+      "id": "D-02",
+      "question": "How long does a scoped token live?",
+      "options": [
+        "The creator chooses: a duration, or never; 90 days when they give none",
+        "No expiry unless one is set",
+        "Short-lived only, a day at most"
+      ],
+      "leaning": "The creator chooses: a duration, or never; 90 days when they give none",
+      "answer": "The creator chooses: a duration, or never; 90 days when they give none",
+      "rationale": "The owner wants to choose the expiry with never as an option, as is typical for tokens; a default means a forgotten token still dies on its own. Revoking works at any time either way.",
+      "touches": "all"
+    },
+    {
+      "id": "D-03",
+      "question": "Where does a person create, list and revoke scoped tokens?",
+      "options": [
+        "The CLI only",
+        "The CLI and a Studio page"
+      ],
+      "leaning": "The CLI only",
+      "answer": "The CLI and a Studio page",
+      "rationale": "The owner chose both.",
+      "touches": [
+        "S-02",
+        "S-03"
+      ]
+    },
+    {
+      "id": "D-04",
+      "question": "What do `nightshift run` and `nightshift plan ratify` do when the latest version of a plan was written by a token rather than a person?",
+      "options": [
+        "Refuse without `--version <n>` naming the version read, and say who wrote the latest and when; a person-written plan runs as today",
+        "Print the version, author and time, and carry on",
+        "No change"
+      ],
+      "leaning": "Refuse without `--version <n>` naming the version read, and say who wrote the latest and when; a person-written plan runs as today",
+      "answer": "Refuse without `--version <n>` naming the version read, and say who wrote the latest and when; a person-written plan runs as today",
+      "rationale": "The owner: if the latest plan was written by a token, they should have to read it first. They expect to read a deep diver's plan and approve it straight away, so the cost is one flag on plans an agent wrote.",
+      "touches": [
+        "S-02"
+      ]
+    }
+  ],
+  "outOfScope": [
+    "Approving or running a plan from the Studio (an approve-and-run button on the plan page), and delivering a plan or a decision to the owner on any channel",
+    "Keeping a phone conversation as a plan's conversation: how a voice transcript reaches the plan as the owner's own words waits until the voice path is settled",
+    "Roles other than planner, changing a token's projects after it is created, and roles or project limits for people",
+    "Recording when a token was last used",
+    "The deep-dive agent itself, its voice front end, and deploying this program"
+  ],
+  "planHash": "c9b221fb5372c0711122f0ca0e58617533e3312abc9dfab1b25aa7ad73e4b9a1",
+  "planDocument": {
+    "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M9F75GF1YFCQMW69T53VRG23/39487f319c84eb7b3a927f6c204725f15709f7b2ee8797efcca0ff6392ccc9a9.md",
+    "sha256": "39487f319c84eb7b3a927f6c204725f15709f7b2ee8797efcca0ff6392ccc9a9",
+    "sizeBytes": 16753
+  },
+  "conversation": {
+    "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M9F75GF1YFCQMW69T53VRG23/f95d971e625e02c8e788c4b57a79f339e624159dc93d02e32e9a8dc976d5bf1d.md",
+    "sha256": "f95d971e625e02c8e788c4b57a79f339e624159dc93d02e32e9a8dc976d5bf1d",
+    "sizeBytes": 10105
+  },
+  "ratifications": [
+    {
+      "planHash": "c9b221fb5372c0711122f0ca0e58617533e3312abc9dfab1b25aa7ad73e4b9a1",
+      "planDocument": {
+        "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M9F75GF1YFCQMW69T53VRG23/39487f319c84eb7b3a927f6c204725f15709f7b2ee8797efcca0ff6392ccc9a9.md",
+        "sha256": "39487f319c84eb7b3a927f6c204725f15709f7b2ee8797efcca0ff6392ccc9a9",
+        "sizeBytes": 16753
+      },
+      "conversation": {
+        "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M9F75GF1YFCQMW69T53VRG23/f95d971e625e02c8e788c4b57a79f339e624159dc93d02e32e9a8dc976d5bf1d.md",
+        "sha256": "f95d971e625e02c8e788c4b57a79f339e624159dc93d02e32e9a8dc976d5bf1d",
+        "sizeBytes": 10105
+      },
+      "ratifiedAt": "2026-12-10T05:51:41.876Z"
+    }
+  ]
+}
