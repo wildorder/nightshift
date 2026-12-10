@@ -248,7 +248,12 @@ export const completion = async (
     return 0;
   }
 
-  const actor = async () => actingUser(session, isTokenProfile(session.profile), projectId);
+  const actor = async () =>
+    actingUser(
+      session,
+      session.profile !== undefined && isTokenProfile(session.profile),
+      projectId,
+    );
   const at = nowIso(environment.clock);
 
   if (options.verb === "create") {

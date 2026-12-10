@@ -157,7 +157,10 @@ const reviewProblems = async (
 const principalOf = (session: FreshSession, orgId: string) =>
   UserPrincipalSchema.parse({
     kind: "user",
-    userId: isTokenProfile(session.profile) ? "local-operator" : tokenClaims(session.idToken).sub,
+    userId:
+      session.profile !== undefined && isTokenProfile(session.profile)
+        ? "local-operator"
+        : tokenClaims(session.idToken).sub,
     orgId,
   });
 

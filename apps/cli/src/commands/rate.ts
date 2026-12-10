@@ -75,7 +75,11 @@ export const rateRun = async (
     ...(stored === undefined ? {} : { stored }),
     scope,
     verdict,
-    actor: await actingUser(session, isTokenProfile(session.profile), program.projectId),
+    actor: await actingUser(
+      session,
+      session.profile !== undefined && isTokenProfile(session.profile),
+      program.projectId,
+    ),
     at: nowIso(environment.clock),
   });
   try {

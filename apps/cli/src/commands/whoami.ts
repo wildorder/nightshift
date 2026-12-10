@@ -66,18 +66,23 @@ export const whoami = async (environment: CliEnvironment): Promise<WhoamiResult>
   const claims = tokenClaims(session.idToken);
   // A local instance's bearer is a secret, not a JWT: its operator is the one
   // it seeded (D-P12-03).
-  const local = isTokenProfile(session.profile);
+  const { profile } = session;
+  const local = profile !== undefined && isTokenProfile(profile);
   const subject = local ? "local-operator" : asString(claims.sub);
   const email = local ? "local-operator (a local instance; no sign-in)" : asString(claims.email);
   const activeOrgClaim = asString(claims[ACTIVE_ORG_CLAIM]);
 
   environment.out(`subject ${subject ?? "(the ID token carries no sub claim)"}`);
   environment.out(`email   ${email ?? "(the ID token carries no email claim)"}`);
-  environment.out(`profile ${profilePath(environment.paths)}`);
-  environment.out(
-    `session ${isTokenProfile(session.profile) ? session.profile.tokenFile : credentialsPath(environment.paths)}`,
-  );
-  environment.out(`control plane ${session.profile.apiEndpoint} (stage ${session.profile.stage})`);
+  if (profile === undefined) {
+    environment.out(`control plane ${session.endpoint} (from the environment)`);
+  } else {
+    environment.out(`profile ${profilePath(environment.paths)}`);
+    environment.out(
+      `session ${isTokenProfile(profile) ? profile.tokenFile : credentialsPath(environment.paths)}`,
+    );
+    environment.out(`control plane ${profile.apiEndpoint} (stage ${profile.stage})`);
+  }
   if (activeOrgClaim !== undefined) {
     environment.out(`${ACTIVE_ORG_CLAIM} ${activeOrgClaim}`);
   }
