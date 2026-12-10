@@ -19,8 +19,9 @@
  * Cognito will say now, and would not prove the stored refresh token still
  * works — which is half of what is being asked.
  */
-import { ProjectSchema } from "@nightshift/contracts";
+import { ProjectSchema, type ScopedToken } from "@nightshift/contracts";
 import {
+  createHttpScopedTokens,
   credentialsPath,
   isTokenProfile,
   profilePath,
@@ -45,6 +46,8 @@ export interface WhoamiResult {
   readonly email: string | undefined;
   readonly activeOrgClaim?: string;
   readonly org: WhoamiOrg;
+  /** The token's own stored record, when the session's bearer is a scoped token. */
+  readonly scopedToken?: ScopedToken;
 }
 
 /** The claim the API reads to pick an org for a caller who belongs to several. */
@@ -61,9 +64,45 @@ const readRefusal = (body: unknown): { code: string; message: string } => {
   };
 };
 
+/**
+ * Whether the bearer says it is a scoped token: its `nightshift.kind` claim.
+ *
+ * Token-vs-person is decided by decoding the claim, and only then is the
+ * record read (`GET /token`); the claim picks which question to ask, and
+ * nothing printed comes from it. Asking the plane first would send a person's
+ * bearer to a route that refuses it. A forged claim gets a 403 from the plane
+ * and prints nothing about a token.
+ */
+const claimsScoped = (claims: Readonly<Record<string, unknown>>): boolean => {
+  const own = claims.nightshift;
+  return own !== null && typeof own === "object" && (own as { kind?: unknown }).kind === "scoped";
+};
+
+const whoamiScoped = async (
+  environment: CliEnvironment,
+  session: Awaited<ReturnType<typeof openFreshSession>>,
+): Promise<WhoamiResult> => {
+  const token = await createHttpScopedTokens({ transport: session.transport }).self();
+  environment.out(`kind scoped`);
+  environment.out(`name ${token.name}`);
+  environment.out(`id ${token.tokenId}`);
+  environment.out(`organisation ${token.orgId}`);
+  environment.out(`projects ${token.projectIds.join(", ")}`);
+  environment.out(`expires ${token.expiresAt ?? "never"}`);
+  if (token.revokedAt !== undefined) environment.out(`revoked ${token.revokedAt}`);
+  environment.out(`control plane ${session.endpoint}`);
+  return {
+    subject: token.tokenId,
+    email: undefined,
+    org: { ok: true, orgId: token.orgId, projectCount: token.projectIds.length },
+    scopedToken: token,
+  };
+};
+
 export const whoami = async (environment: CliEnvironment): Promise<WhoamiResult> => {
   const session = await openFreshSession(environment);
   const claims = tokenClaims(session.idToken);
+  if (claimsScoped(claims)) return whoamiScoped(environment, session);
   // A local instance's bearer is a secret, not a JWT: its operator is the one
   // it seeded (D-P12-03).
   const { profile } = session;

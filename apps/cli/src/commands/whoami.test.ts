@@ -4,6 +4,7 @@ import {
   createFakeControlPlane,
   createTestEnvironment,
   DEFAULT_TEST_ORG,
+  fakeIdToken,
   signIn,
   TEST_API,
   TEST_AUTH_DOMAIN,
@@ -132,5 +133,72 @@ describe("nightshift whoami", () => {
     live.push(created);
 
     await expect(whoami(created.environment)).rejects.toThrow(/not signed in/);
+  });
+});
+
+describe("nightshift whoami under a scoped token", () => {
+  const record = {
+    schemaVersion: 1,
+    tokenId: "tok_00000000000000000000000001",
+    orgId: DEFAULT_TEST_ORG,
+    name: "planner-bot",
+    role: "planner",
+    projectIds: ["proj_00000000000000000000000001", "proj_00000000000000000000000002"],
+    createdBy: { userId: "user-0001" },
+    createdAt: "2026-09-15T12:00:00.000Z",
+    expiresAt: null,
+  };
+
+  const scoped = async (token: Record<string, unknown>) => {
+    const plane = createFakeControlPlane({
+      apiEndpoint: TEST_API,
+      authDomain: TEST_AUTH_DOMAIN,
+      claims: {},
+      overrides: [{ path: "/token", response: { status: 200, body: JSON.stringify(token) } }],
+    });
+    const created = await createTestEnvironment({ fetch: plane.fetch });
+    live.push(created);
+    const bearer = fakeIdToken({
+      nightshift: { kind: "scoped", tokenId: "tok_claim", orgId: "org_claim" },
+    });
+    const environment = {
+      ...created.environment,
+      paths: {
+        ...created.environment.paths,
+        env: {
+          ...created.environment.paths.env,
+          NIGHTSHIFT_API_ENDPOINT: TEST_API,
+          NIGHTSHIFT_API_TOKEN: bearer,
+        },
+      },
+    };
+    return { created, plane, environment };
+  };
+
+  it("prints the token's own record, not its claims, and no profile lines", async () => {
+    const { created, plane, environment } = await scoped(record);
+
+    const result = await whoami(environment);
+
+    const text = created.out.join("\n");
+    expect(text).toContain("kind scoped");
+    expect(text).toContain("planner-bot");
+    expect(text).toContain(record.tokenId);
+    expect(text).toContain(DEFAULT_TEST_ORG);
+    expect(text).toContain(record.projectIds[1]);
+    expect(text).toContain("expires never");
+    expect(text).not.toContain("tok_claim");
+    expect(text).not.toMatch(/^(profile|session|email|subject) /m);
+    expect(plane.calls.map((call) => call.path)).toEqual(["/token"]);
+    expect(result.scopedToken?.name).toBe("planner-bot");
+  });
+
+  it("prints the expiry when there is one", async () => {
+    const { created, environment } = await scoped({
+      ...record,
+      expiresAt: "2026-12-01T00:00:00.000Z",
+    });
+    await whoami(environment);
+    expect(created.out.join("\n")).toContain("expires 2026-12-01T00:00:00.000Z");
   });
 });
