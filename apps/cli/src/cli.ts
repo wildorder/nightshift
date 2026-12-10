@@ -37,7 +37,7 @@ import {
   providersSet,
   providersStatus,
 } from "./commands/org-remote.js";
-import { planCheck, planPut, planRatify, planShow } from "./commands/plan.js";
+import { planCheck, planPut, planRatify, planReady, planShow } from "./commands/plan.js";
 import { preflight } from "./commands/preflight.js";
 import { createProject } from "./commands/project-create.js";
 import { rateRun } from "./commands/rate.js";
@@ -65,7 +65,8 @@ Usage:
   nightshift plan put <program> --dir <scratch> [--based-on <n>] [--project <id>]
   nightshift plan show <program> [--version <n>] [--dir <scratch>] [--project <id>]
   nightshift plan check <program> [--dir <scratch>] [--project <id>]
-  nightshift plan ratify <program> [--project <id>]
+  nightshift plan ratify <program> [--version <n>] [--project <id>]
+  nightshift plan ready <program> [--version <n>] [--note <text>] [--project <id>]
   nightshift plan conversation <program> [--list | --keep <3,5-7>] [--summary <file>] [--session <path>] [--project <id>]
   nightshift preflight <program> [--repo <path>] [--recheck]
   nightshift gates <program> [--record [--findings <file>] | --recorded] [--landings <n>] [--json] [--repo <path>]
@@ -299,13 +300,14 @@ const doProject = async (environment: CliEnvironment, args: readonly string[]): 
 
 const doRun = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
   const usage =
-    "nightshift run <program | contract> [--repo <path>] [--remote [--compute <tier>] [--no-push]]";
+    "nightshift run <program | contract> [--version <n>] [--repo <path>] [--remote [--compute <tier>] [--no-push]]";
   const { values, positionals } = parse(
     {
       args: [...args],
       options: {
         repo: { type: "string" },
         remote: { type: "boolean", default: false },
+        version: { type: "string" },
         compute: { type: "string" },
         "no-push": { type: "boolean", default: false },
         attended: { type: "boolean", default: false },
@@ -332,8 +334,10 @@ const doRun = async (environment: CliEnvironment, args: readonly string[]): Prom
   const harness = optional(values, "harness");
   const model = optional(values, "model");
   const compute = optional(values, "compute");
+  const version = versionNumber("version", optional(values, "version"), usage);
   const result = await run(environment, {
     contract,
+    ...(version === undefined ? {} : { version }),
     ...(repo === undefined ? {} : { repo }),
     remote: values.remote === true,
     ...(compute === undefined ? {} : { compute }),
@@ -421,7 +425,8 @@ const versionNumber = (
 
 const doPlan = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
   const [subcommand, ...rest] = args;
-  const usage = "nightshift plan put|show|check|ratify|conversation <program> [--project <id>]";
+  const usage =
+    "nightshift plan put|show|check|ratify|ready|conversation <program> [--project <id>]";
   if (subcommand === "conversation") {
     const { id, repo, values } = programArgs(rest, CONVERSATION_USAGE, {
       list: { type: "boolean" },
@@ -450,7 +455,8 @@ const doPlan = async (environment: CliEnvironment, args: readonly string[]): Pro
     subcommand !== "put" &&
     subcommand !== "show" &&
     subcommand !== "check" &&
-    subcommand !== "ratify"
+    subcommand !== "ratify" &&
+    subcommand !== "ready"
   ) {
     throw new UsageError(
       subcommand === undefined
@@ -460,14 +466,18 @@ const doPlan = async (environment: CliEnvironment, args: readonly string[]): Pro
     );
   }
   const flags: Record<string, { type: "boolean" | "string" }> = { project: { type: "string" } };
-  if (subcommand !== "ratify") flags.dir = { type: "string" };
+  if (subcommand !== "ratify" && subcommand !== "ready") flags.dir = { type: "string" };
+  if (subcommand === "ready") flags.note = { type: "string" };
   if (subcommand === "put") flags["based-on"] = { type: "string" };
-  if (subcommand === "show") flags.version = { type: "string" };
+  if (subcommand === "show" || subcommand === "ratify" || subcommand === "ready") {
+    flags.version = { type: "string" };
+  }
   const { id, repo, values } = programArgs(rest, usage, flags);
   const project = optional(values, "project");
   const dir = optional(values, "dir");
   const version = versionNumber("version", optional(values, "version"), usage);
   const basedOn = versionNumber("based-on", optional(values, "based-on"), usage);
+  const note = optional(values, "note");
   const options = {
     id,
     ...(repo === undefined ? {} : { repo }),
@@ -475,6 +485,7 @@ const doPlan = async (environment: CliEnvironment, args: readonly string[]): Pro
     ...(dir === undefined ? {} : { dir }),
     ...(version === undefined ? {} : { version }),
     ...(basedOn === undefined ? {} : { basedOn }),
+    ...(note === undefined ? {} : { note }),
   };
   switch (subcommand) {
     case "put":
@@ -483,6 +494,8 @@ const doPlan = async (environment: CliEnvironment, args: readonly string[]): Pro
       return planShow(environment, options);
     case "check":
       return planCheck(environment, options);
+    case "ready":
+      return planReady(environment, options);
     default:
       return planRatify(environment, options);
   }
