@@ -131,7 +131,7 @@ export const putDecision: Handler = async ({ deps, request, params, principal })
   // are absent until the work it governs has landed, and are then set once, by
   // the execution layer. Nothing else about a recorded decision changes.
   if (existing !== undefined && isDecisionStamp(existing, decision)) {
-    if (principal.kind === "execution") {
+    if (principal.kind !== "user") {
       throw new HttpError(
         403,
         "execution_forbidden_operation",

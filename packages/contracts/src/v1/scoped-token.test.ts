@@ -71,7 +71,7 @@ describe("scoped token records", () => {
     expect(ok({ kind: "at", expiresAt: "2027-01-01T00:00:00.000Z" })).toBe(true);
     expect(ok({ kind: "at" })).toBe(false);
   });
-  it("only the create response carries a secret, and it does not join the Principal union", () => {
+  it("only the create response carries a secret, and the principal joins the Principal union", () => {
     const ex = IDENTITY_EXAMPLES.ScopedToken;
     expect(CreateScopedTokenResponseSchema.safeParse({ token: "s", record: ex }).success).toBe(
       true,
@@ -85,6 +85,6 @@ describe("scoped token records", () => {
       role: "planner",
     };
     expect(ScopedPrincipalSchema.safeParse(p).success).toBe(true);
-    expect(PrincipalSchema.safeParse(p).success).toBe(false);
+    expect(PrincipalSchema.safeParse(p).success).toBe(true);
   });
 });
