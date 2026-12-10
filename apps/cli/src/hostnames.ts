@@ -61,3 +61,13 @@ export const defaultsFor = (stage: string): StageDefaults => ({
  */
 export const isGeneratedEndpoint = (apiEndpoint: string): boolean =>
   /\.execute-api\.[a-z0-9-]+\.amazonaws\.com/.test(apiEndpoint);
+
+/** `studio.<stage>.nightshift.wildorder.dev`: the same rule as `studioHostnameFor` in `infra/cdk/src/lib/hostnames.ts`. */
+export const studioHostnameFor = (stage: string): string => `studio.${stage}.${ZONE_NAME}`;
+
+/** The Studio's page of a program's plan (`apps/studio/src/app.tsx`). */
+export const studioPlanUrlFor = (
+  stage: string,
+  scope: { readonly projectId: string; readonly programId: string },
+): string =>
+  `https://${studioHostnameFor(stage)}/projects/${scope.projectId}/programs/${scope.programId}/plan`;

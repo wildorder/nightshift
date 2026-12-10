@@ -112,6 +112,8 @@ export interface RunProgramOptions {
   readonly repoPath: string;
   /** Create the run and stop: a human's own session will orchestrate it, as before P7. */
   readonly attended: boolean;
+  /** The version approved by name (`run --version`); see `ratifyVersionOf`. */
+  readonly version?: number;
   readonly harness?: string;
   readonly model?: string;
   /**
@@ -481,17 +483,28 @@ const ratifiedForRun = async (
   environment: CliEnvironment,
   session: Session,
   files: ProgramSource,
+  version?: number,
 ): Promise<ProgramContract | undefined> => {
-  try {
-    return await requireRatifiedPlan(session.stores, files.contract, files.planText);
-  } catch (error) {
-    if (!(error instanceof PlanNotRatifiedError) && !(error instanceof PlanChangedError))
-      throw error;
+  // A named version other than the one just read is ratified by name, never short-circuited.
+  if (version === undefined || version === files.version.version) {
+    try {
+      return await requireRatifiedPlan(session.stores, files.contract, files.planText);
+    } catch (error) {
+      if (!(error instanceof PlanNotRatifiedError) && !(error instanceof PlanChangedError))
+        throw error;
+    }
   }
   environment.out(
     `ratifying ${files.directory}: asking to run a plan approves it, so it is recorded under its hash first`,
   );
-  if ((await ratifyVersionOf(environment, session, files)) === undefined) return undefined;
+  const ratifiedNow = await ratifyVersionOf(
+    environment,
+    session,
+    files,
+    version === undefined ? {} : { version },
+  );
+  if (ratifiedNow === undefined) return undefined;
+  if (version !== undefined && version !== files.version.version) return ratifiedNow;
   return requireRatifiedPlan(session.stores, files.contract, files.planText);
 };
 
@@ -614,7 +627,7 @@ export const runProgram = async (
     ids: environment.ids,
     git: environment.git,
   };
-  const ratified = await ratifiedForRun(environment, session, files);
+  const ratified = await ratifiedForRun(environment, session, files, options.version);
   if (ratified === undefined) return { started: undefined, exitCode: 1 };
   await assertSecretsHeld(environment, session, ratified, options.remote === true);
   if (options.remote !== true) {

@@ -33,6 +33,8 @@ export interface RunOptions {
   /** The operator's clone. Defaults to the working directory. */
   readonly repo?: string;
   readonly remote: boolean;
+  /** The version the person read and approves; without it a token-written latest version is refused. */
+  readonly version?: number;
   /** A planned program only: create the run and let a human's own session orchestrate it. */
   readonly attended?: boolean;
   /** A planned program only: the human's choice of orchestrator (A-38). */
@@ -146,6 +148,7 @@ export const run = async (environment: CliEnvironment, options: RunOptions): Pro
     const planned = await runProgram(environment, session, source.files, {
       repoPath,
       attended: options.attended === true,
+      ...(options.version === undefined ? {} : { version: options.version }),
       remote: options.remote,
       ...(options.compute === undefined ? {} : { compute: options.compute }),
       ...(options.push === undefined ? {} : { push: options.push }),
