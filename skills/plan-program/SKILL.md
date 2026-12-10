@@ -536,6 +536,21 @@ yours to fix; bring the human what is theirs (an unanswered decision, a boundary
 to move). For an overlap it shows both scopes and the globs that intersect: the
 fix is a narrower scope, an `excludes`, or an honest `dependsOn`.
 
+**If you are an agent holding a scoped token** (`nightshift whoami` prints
+`kind scoped`; do not infer it from which environment variables are set, since a
+machine client or a token file may also come from the environment), a READY plan
+ends differently. Run `nightshift plan ready {id}`: it marks the latest version
+as awaiting its owner and prints the version and, when known, the Studio
+address. Report that version number and that address (if none is printed, say
+so), and say the owner approves it with `nightshift run {id} --version <n>`.
+Never ask "Run it?" and never try to ratify or run: a token is not a person.
+
+`words` are only ever the human's own typed or transcribed messages in the
+planning session. An agent that was handed the human's wishes by another model
+leaves `words` out.
+
+Otherwise, for a person's session:
+
 When it says `READY`, tell the human, and ask one question: **"Run it?"**
 (or, when they want to look first, "Ratify it to run later?"). Asking to run a
 plan is approving it: `nightshift run {id}` ratifies the READY latest version
