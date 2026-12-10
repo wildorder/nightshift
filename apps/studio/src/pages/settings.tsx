@@ -31,6 +31,7 @@ import {
 import { StaleWriteError } from "@nightshift/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useState } from "react";
+import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Json } from "../components/json.js";
 import { useStudio } from "../studio.js";
@@ -440,6 +441,11 @@ export const OrgSettingsPage = () => {
           <code>{orgId}</code> · configuration version {base.version}
           {base.version === 0 ? " (the seeded default; nobody has written one yet)" : ""} · signed
           in as {identity.email ?? identity.subject ?? "?"}
+        </p>
+        <p className="text-sm">
+          <Link to="/settings/tokens" className="underline underline-offset-4">
+            Organisation tokens
+          </Link>
         </p>
       </header>
 

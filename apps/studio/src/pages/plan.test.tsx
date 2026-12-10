@@ -23,6 +23,13 @@ const alice = PrincipalSchema.parse({
   orgId: "org_01HF7YAT00GGGGGGGGGGGGGGGG",
 });
 const bob = PrincipalSchema.parse({ ...alice, userId: "bob" });
+const diver = PrincipalSchema.parse({
+  kind: "scoped",
+  tokenId: "tok_00000000000000000000000001",
+  orgId: "org_01HF7YAT00GGGGGGGGGGGGGGGG",
+  name: "deep-diver",
+  role: "planner",
+});
 
 const sha = (c: string) => c.repeat(64);
 const ref = (c: string) => ({ uri: `s3://plans/${c}`, sha256: sha(c), sizeBytes: 10 });
@@ -240,6 +247,21 @@ describe("the plan page", () => {
     [sha("6")]: JSON.stringify(
       makeProgramContract(f, { objective, decisions: [decision({ answer })] }),
     ),
+  });
+
+  it("marks a version authored by a scoped token", async () => {
+    const base = makeProgramContract(f0, {}).objective;
+    await mountStudio(seedTwo({ author: diver }), {
+      at: planPath,
+      documents: twoDocs(f0, "s3", base),
+      checks: { 2: READY },
+    });
+    const two = await waitFor(() => {
+      const el = document.querySelector('[data-version="2"]') as HTMLElement | null;
+      if (el === null) throw new Error("not yet");
+      return el;
+    });
+    expect(two.textContent).toContain("by deep-diver (token)");
   });
 
   it("shows a contract field edit that touches nothing else", async () => {

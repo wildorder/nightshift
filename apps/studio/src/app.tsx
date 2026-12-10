@@ -14,6 +14,7 @@ import { ProjectSettingsPage } from "./pages/project-settings.js";
 import { ProjectsPage } from "./pages/projects.js";
 import { RunPage } from "./pages/run.js";
 import { OrgSettingsPage } from "./pages/settings.js";
+import { TokensPage } from "./pages/tokens.js";
 import { Shell } from "./shell.js";
 import { type Studio, StudioProvider } from "./studio.js";
 
@@ -42,6 +43,7 @@ export const App = ({
               element={<DecisionPage />}
             />
             <Route path="settings" element={<OrgSettingsPage />} />
+            <Route path="settings/tokens" element={<TokensPage />} />
           </Route>
         </Routes>
       </StudioProvider>
