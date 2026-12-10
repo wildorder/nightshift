@@ -42,7 +42,7 @@ export const principalLabel = (principal: Principal): string =>
   principal.kind === "user"
     ? principal.userId
     : principal.kind === "scoped"
-      ? principal.name
+      ? `${principal.name} (token)`
       : principal.kind;
 
 export type AnswerSource =
