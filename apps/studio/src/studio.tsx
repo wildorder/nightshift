@@ -5,7 +5,15 @@
  * lets a test mount them over `@nightshift/persistence/memory` with no browser
  * session and no network: the same pages, the same records.
  */
-import type { ArtifactId, OrgId, PlanDraftVersionResponse } from "@nightshift/contracts";
+import type {
+  ArtifactId,
+  CreateScopedTokenRequest,
+  CreateScopedTokenResponse,
+  OrgId,
+  PlanDraftVersionResponse,
+  ScopedToken,
+  ScopedTokenId,
+} from "@nightshift/contracts";
 import type { IdGenerator, ProgramScope, ProjectStores, RunScope } from "@nightshift/core";
 import { createContext, useContext } from "react";
 import type { Identity } from "./auth/session.js";
@@ -42,6 +50,15 @@ export interface Studio {
    */
   readonly drafts?: {
     version(scope: ProgramScope, version: number): Promise<PlanDraftVersionResponse | undefined>;
+  };
+  /**
+   * The organisation's scoped tokens (S-01): `ScopedTokensClient` without `self`.
+   * `undefined` when this composition has no such port.
+   */
+  readonly tokens?: {
+    list(orgId: OrgId): Promise<readonly ScopedToken[]>;
+    create(orgId: OrgId, body: CreateScopedTokenRequest): Promise<CreateScopedTokenResponse>;
+    revoke(orgId: OrgId, tokenId: ScopedTokenId): Promise<ScopedToken>;
   };
   /** How often a live run's page asks for new events (D-P11-05). */
   readonly pollMs?: number;

@@ -12,6 +12,7 @@ import {
 import { createUlidIdGenerator, nowIso, systemClock } from "@nightshift/core";
 import {
   createFetchTransport,
+  createHttpScopedTokens,
   createHttpStores,
   routes,
   type Transport,
@@ -94,6 +95,16 @@ const draftsOver = (transport: Transport): NonNullable<Studio["drafts"]> => ({
   },
 });
 
+/** The org's scoped tokens: `self` is a token's own call, not a person's. */
+const tokensOver = (transport: Transport): NonNullable<Studio["tokens"]> => {
+  const client = createHttpScopedTokens({ transport });
+  return {
+    list: (orgId) => client.list(orgId),
+    create: (orgId, body) => client.create(orgId, body),
+    revoke: (orgId, tokenId) => client.revoke(orgId, tokenId),
+  };
+};
+
 /** Everything below the session: the same for a hosted stage and a local instance. */
 const renderStudio = async (
   transport: Transport,
@@ -110,6 +121,7 @@ const renderStudio = async (
     artifacts: artifactsOver(transport),
     documents: documentsOver(transport),
     drafts: draftsOver(transport),
+    tokens: tokensOver(transport),
     signOut: signOutAndLeave,
   };
   render(
