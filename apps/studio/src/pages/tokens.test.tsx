@@ -133,4 +133,44 @@ describe("organisation tokens", () => {
     await userEvent.click(within(view).getByRole("button", { name: "Close" }));
     expect(screen.queryByText(secret)).toBeNull();
   });
+
+  it("names and offers projects beyond the first page of the organisation's projects", async () => {
+    let lateId = "" as ScopedToken["projectIds"][number];
+    const { stores, orgId } = await mountStudio(
+      async (s, f, o) => {
+        for (let n = 0; n < 105; n++) {
+          const projectId = f.ids.next("proj");
+          await s.projects.put(
+            makeProject(f, { orgId: o, name: `proj-${String(n).padStart(3, "0")}`, projectId }),
+          );
+          lateId = projectId;
+        }
+        await s.scopedTokens.put({
+          schemaVersion: 1,
+          tokenId: f.ids.next("tok"),
+          orgId: o,
+          name: "late-agent",
+          role: "planner",
+          projectIds: [lateId],
+          createdBy: { userId: "u7" as ScopedToken["createdBy"]["userId"] },
+          createdAt: "2026-09-01T00:00:00.000Z",
+          expiresAt: null,
+        });
+      },
+      { at: "/settings/tokens", now: () => NOW },
+    );
+    await screen.findByText("late-agent");
+    const names = (await stores.projects.listByOrg(orgId, { limit: 200 })).items.map((p) => p.name);
+    const lateName = names.find((n) => n === "proj-104") as string;
+    await waitFor(() => expect(within(rowOf("late-agent")).getByText(lateName)).toBeTruthy());
+
+    await userEvent.type(screen.getByLabelText("Name"), "late-fresh");
+    await userEvent.click(screen.getByLabelText(lateName));
+    await userEvent.click(screen.getByRole("button", { name: "Create token" }));
+    await screen.findByRole("status", { name: "New token" });
+    const stored = (await stores.scopedTokens.listByOrg(orgId)).find(
+      (t) => t.name === "late-fresh",
+    );
+    expect(stored?.projectIds).toEqual([lateId]);
+  });
 });
