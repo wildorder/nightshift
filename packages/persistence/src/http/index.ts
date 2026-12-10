@@ -34,6 +34,11 @@ export {
 } from "./planning.js";
 export { forgetRedactions, redactFromNowOn, redactOutbound } from "./redaction.js";
 export { routes } from "./routes.js";
+export {
+  createHttpScopedTokens,
+  type HttpScopedTokensOptions,
+  type ScopedTokensClient,
+} from "./scoped-tokens.js";
 export * from "./session/index.js";
 export { createHttpStores, type HttpStoresOptions } from "./stores.js";
 export {
