@@ -47,6 +47,7 @@ import { exportRoutes } from "./commands/routes.js";
 import { reverseRuling } from "./commands/ruling.js";
 import { run } from "./commands/run.js";
 import { secretList, secretRemove, secretSet } from "./commands/secrets.js";
+import { tokenCreate, tokenList, tokenRevoke } from "./commands/token.js";
 import { whoami } from "./commands/whoami.js";
 import type { CliEnvironment } from "./environment.js";
 import { describeFailure, failureLines, UsageError } from "./failures.js";
@@ -99,6 +100,9 @@ Usage:
   nightshift secret set <NAME> [--project <id>] [--repo <path>]
   nightshift secret list [--project <id>] [--repo <path>]
   nightshift secret rm <NAME> [--project <id>] [--repo <path>]
+  nightshift token create --name <name> --projects <id,…> [--expires <90d|never|…>] [--org <id>]
+  nightshift token list [--org <id>]
+  nightshift token revoke <name|id> [--org <id>]
   nightshift routes export <program> [--run <id>] [--repo <path>]
   nightshift routes export --project <id>
   nightshift id <prefix>
@@ -884,6 +888,46 @@ const doSecret = async (environment: CliEnvironment, args: readonly string[]): P
   throw new UsageError("`nightshift secret` takes `set <NAME>`, `list` or `rm <NAME>`", usage);
 };
 
+/** `nightshift token create|list|revoke` (S-02): a person's scoped tokens. */
+const doToken = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
+  const usage =
+    "nightshift token create --name <name> --projects <id,…> [--expires <90d|never|…>] | token list | token revoke <name|id>  [--org <id>]";
+  const { values, positionals } = parse(
+    {
+      args: [...args],
+      options: {
+        name: { type: "string" },
+        projects: { type: "string" },
+        expires: { type: "string" },
+        org: { type: "string" },
+      },
+      allowPositionals: true,
+      strict: true,
+    },
+    usage,
+  );
+  const [verb, target] = positionals;
+  const org = optional(values, "org");
+  const options = org === undefined ? {} : { org };
+  if (verb === "create") {
+    const name = optional(values, "name");
+    const projects = optional(values, "projects");
+    if (name === undefined || projects === undefined) {
+      throw new UsageError("`nightshift token create` needs --name and --projects", usage);
+    }
+    const expires = optional(values, "expires");
+    return tokenCreate(environment, {
+      ...options,
+      name,
+      projects,
+      ...(expires === undefined ? {} : { expires }),
+    });
+  }
+  if (verb === "list") return tokenList(environment, options);
+  if (verb === "revoke" && target !== undefined) return tokenRevoke(environment, target, options);
+  throw new UsageError("`nightshift token` takes `create`, `list` or `revoke <name|id>`", usage);
+};
+
 /** `nightshift remote status|pause|resume|cancel <program>` (P10, D-P10-18). */
 const doRemote = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
   const usage =
@@ -1059,6 +1103,8 @@ const dispatch = async (
       return doOrg(environment, args);
     case "secret":
       return doSecret(environment, args);
+    case "token":
+      return doToken(environment, args);
     case "remote":
       return doRemote(environment, args);
     case "line":
