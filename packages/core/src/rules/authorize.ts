@@ -1194,9 +1194,11 @@ const authorizeScoped = (
   }
   if (access === "own_record") return ALLOWED;
   if (target.orgId !== undefined && target.orgId !== principal.orgId) {
+    // The same words as an ungranted project's: a refusal says nothing about
+    // whether the project exists or whose it is.
     return refuse(
       "scoped_out_of_scope",
-      `${operation} targets a project owned by another organisation`,
+      `the token may only ${operation} within its granted projects`,
     );
   }
   if (access === "granted_project") {
