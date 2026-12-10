@@ -19,6 +19,7 @@ import type {
   ProjectId,
   Provider,
   RunId,
+  ScopedTokenId,
   UserId,
 } from "@nightshift/contracts";
 import type { ProgramScope, RunScope } from "@nightshift/core";
@@ -115,6 +116,14 @@ export const keys = {
   }),
 
   credentialPartition: (orgId: OrgId) => ({ PK: `ORG#${orgId}`, prefix: "PROVIDER#" }),
+
+  /** A scoped token's record (S-01), on the main table under its org. */
+  scopedToken: (orgId: OrgId, tokenId: ScopedTokenId): TableKey => ({
+    PK: `ORG#${orgId}`,
+    SK: `TOKEN#${tokenId}`,
+  }),
+
+  scopedTokenPartition: (orgId: OrgId) => ({ PK: `ORG#${orgId}`, prefix: "TOKEN#" }),
 
   /** A project's sealed secret (A-62), in the credentials table beside its org's keys. */
   projectSecret: (projectId: ProjectId, name: string): TableKey => ({

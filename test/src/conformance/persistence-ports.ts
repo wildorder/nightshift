@@ -25,11 +25,14 @@ import {
   type IsoTimestamp,
   type MeasurementSummary,
   type OrgConfig,
+  type OrgId,
   type PlanDraft,
   type ProgramId,
   type ProjectId,
   type Run,
   type RunId,
+  type ScopedToken,
+  ScopedTokenSchema,
 } from "@nightshift/contracts";
 import {
   createCountingIdGenerator,
@@ -1329,6 +1332,94 @@ export const describePortConformance = <S extends ProjectStores>(
             "SENTRY_TOKEN",
           ]);
           expect(await credentials.view(orgId)).toHaveLength(1);
+        });
+
+        describe("scoped tokens (S-01)", () => {
+          const makeToken = (orgId: OrgId, overrides: Partial<ScopedToken> = {}): ScopedToken => ({
+            schemaVersion: 1,
+            tokenId: a.ids.next("tok"),
+            orgId,
+            name: "ci agent",
+            role: "planner",
+            projectIds: [a.ids.next("proj")],
+            createdBy: { userId: nextUserId(a) },
+            createdAt: "2026-10-01T12:00:00.000Z",
+            expiresAt: null,
+            ...overrides,
+          });
+
+          it("puts, gets and lists a token, and the stored record round-trips through its schema", async () => {
+            const { scopedTokens } = identity();
+            const orgId = a.ids.next("org");
+            const first = makeToken(orgId);
+            const second = makeToken(orgId, {
+              expiresAt: "2027-01-01T00:00:00.000Z",
+            });
+            await scopedTokens.put(first);
+            await scopedTokens.put(second);
+            const got = await scopedTokens.get(orgId, first.tokenId);
+            expect(got).toEqual(first);
+            expect(ScopedTokenSchema.parse(got)).toEqual(first);
+            const listed = await scopedTokens.listByOrg(orgId);
+            expect(listed.map((token) => ScopedTokenSchema.parse(token))).toEqual(listed);
+            expect([...listed].sort((x, y) => x.tokenId.localeCompare(y.tokenId))).toEqual(
+              [first, second].sort((x, y) => x.tokenId.localeCompare(y.tokenId)),
+            );
+            expect(await scopedTokens.get(orgId, a.ids.next("tok"))).toBeUndefined();
+          });
+
+          it("refuses a second put of the same token, so a put never undoes a revocation", async () => {
+            const { scopedTokens } = identity();
+            const orgId = a.ids.next("org");
+            const token = makeToken(orgId);
+            await scopedTokens.put(token);
+            await scopedTokens.revoke(orgId, token.tokenId, "2026-10-02T00:00:00.000Z");
+            await expect(scopedTokens.put(token)).rejects.toThrow();
+            expect((await scopedTokens.get(orgId, token.tokenId))?.revokedAt).toBe(
+              "2026-10-02T00:00:00.000Z",
+            );
+          });
+
+          it("revokes idempotently, keeping the first instant, and returns undefined for an absent token", async () => {
+            const { scopedTokens } = identity();
+            const orgId = a.ids.next("org");
+            const token = makeToken(orgId);
+            await scopedTokens.put(token);
+            const revoked = await scopedTokens.revoke(
+              orgId,
+              token.tokenId,
+              "2026-10-02T00:00:00.000Z",
+            );
+            expect(revoked).toEqual({
+              ...token,
+              revokedAt: "2026-10-02T00:00:00.000Z",
+            });
+            expect(ScopedTokenSchema.parse(revoked)).toEqual(revoked);
+            expect(
+              await scopedTokens.revoke(orgId, token.tokenId, "2026-10-03T00:00:00.000Z"),
+            ).toEqual(revoked);
+            expect(await scopedTokens.get(orgId, token.tokenId)).toEqual(revoked);
+            expect((await scopedTokens.listByOrg(orgId)).map((t) => t.revokedAt)).toEqual([
+              "2026-10-02T00:00:00.000Z",
+            ]);
+            expect(
+              await scopedTokens.revoke(orgId, a.ids.next("tok"), "2026-10-02T00:00:00.000Z"),
+            ).toBeUndefined();
+          });
+
+          it("never lists, gets or revokes a token under another organisation", async () => {
+            const { scopedTokens } = identity();
+            const orgId = a.ids.next("org");
+            const otherOrg = a.ids.next("org");
+            const token = makeToken(orgId);
+            await scopedTokens.put(token);
+            expect(await scopedTokens.listByOrg(otherOrg)).toEqual([]);
+            expect(await scopedTokens.get(otherOrg, token.tokenId)).toBeUndefined();
+            expect(
+              await scopedTokens.revoke(otherOrg, token.tokenId, "2026-10-02T00:00:00.000Z"),
+            ).toBeUndefined();
+            expect(await scopedTokens.get(orgId, token.tokenId)).toEqual(token);
+          });
         });
 
         it("keeps an org's compute ledger by month (P10, D-P10-19)", async () => {
