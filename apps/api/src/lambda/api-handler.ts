@@ -15,7 +15,7 @@ import type {
   APIGatewayProxyStructuredResultV2,
 } from "aws-lambda";
 import type { RequestPrincipal } from "../auth/principal.js";
-import { UserTokenLikeSchema } from "../auth/principal.js";
+import { ScopedTokenLikeSchema, UserTokenLikeSchema } from "../auth/principal.js";
 import { handleRequest } from "../handler.js";
 import { type ApiDeps, errorBody } from "../http.js";
 import type { AuthorizerContext } from "./authorizer.js";
@@ -41,8 +41,10 @@ export const principalFrom = (event: ApiEvent): RequestPrincipal | undefined => 
   }
   const execution = PrincipalSchema.safeParse(parsed);
   // A line owner's principal (Pipkin M1b) arrives like an execution's; `enforce` refuses it.
-  // A scoped token is not an execution: it is admitted by its own route, not here.
   if (execution.success && execution.data.kind === "execution") return execution.data;
+  // A scoped token arrives as who it names; its reach is read from its record by `enforce`.
+  const scoped = ScopedTokenLikeSchema.safeParse(parsed);
+  if (scoped.success) return scoped.data;
   const user = UserTokenLikeSchema.safeParse(parsed);
   if (!user.success) return undefined;
   // Rebuilt rather than spread: `exactOptionalPropertyTypes` distinguishes an

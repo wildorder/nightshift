@@ -195,7 +195,12 @@ export type Operation =
   | "orgGithub.put"
   | "orgGithub.get"
   | "orgGithub.delete"
-  | "githubApp.get";
+  | "githubApp.get"
+  // S-01: a person issues, lists and revokes an org's scoped tokens; a token reads itself.
+  | "scopedToken.create"
+  | "scopedToken.list"
+  | "scopedToken.revoke"
+  | "scopedToken.getSelf";
 
 /**
  * How far an execution principal reaches for one operation.
@@ -404,6 +409,10 @@ export const EXECUTION_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
 };
 
 /**
@@ -561,6 +570,10 @@ export const ORCHESTRATOR_ACCESS: Readonly<Record<Operation, ExecutionAccess>> =
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
 };
 
 /**
@@ -755,6 +768,10 @@ export const ENGINE_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
 };
 
 /**
@@ -765,8 +782,10 @@ export const ENGINE_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
  *   stored record grants, and the project's organisation is the token's.
  * - `granted_listing` — `project.list` alone: the operation filters its answer
  *   to the granted projects, so the check here is only the organisation.
+ * - `own_record` — `scopedToken.getSelf` alone: needs no project, and the
+ *   operation reads only the record of the token making the request.
  */
-export type ScopedAccess = "forbidden" | "granted_project" | "granted_listing";
+export type ScopedAccess = "forbidden" | "granted_project" | "granted_listing" | "own_record";
 
 /**
  * The §D-01 table for a `planner` token, exhaustive over `Operation`.
@@ -883,6 +902,11 @@ export const PLANNER_ACCESS: Readonly<Record<Operation, ScopedAccess>> = {
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  // A token reads its own record and nothing else; no project is involved.
+  "scopedToken.getSelf": "own_record",
 };
 
 /** The table for a scoped token's role. Exhaustive over `ScopedTokenRole` by construction. */
@@ -1139,9 +1163,12 @@ const authorizeUser = (
   operation: Operation,
   target: AuthorizationTarget,
 ): Authorization =>
-  target.orgId === undefined || target.orgId === principal.orgId
-    ? ALLOWED
-    : refuse("wrong_org", `${operation} targets a project owned by another organisation`);
+  // A token's own record is the token's to read: a person has none.
+  operation === "scopedToken.getSelf"
+    ? refuse("wrong_org", "a person is not a scoped token and has no record of their own to read")
+    : target.orgId === undefined || target.orgId === principal.orgId
+      ? ALLOWED
+      : refuse("wrong_org", `${operation} targets a project owned by another organisation`);
 
 /** A scoped token: state first, then the table, then the grant (S-01). */
 const authorizeScoped = (
@@ -1165,6 +1192,7 @@ const authorizeScoped = (
   if (access === "forbidden") {
     return refuse("scoped_forbidden_operation", `a ${principal.role} token may not ${operation}`);
   }
+  if (access === "own_record") return ALLOWED;
   if (target.orgId !== undefined && target.orgId !== principal.orgId) {
     return refuse(
       "scoped_out_of_scope",

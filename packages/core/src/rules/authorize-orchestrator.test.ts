@@ -147,6 +147,10 @@ const EXPECTED: Readonly<Record<Operation, ExecutionAccess>> = {
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
 };
 const ALL_OPERATIONS = Object.keys(EXPECTED) as Operation[];
 

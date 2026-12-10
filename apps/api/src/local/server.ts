@@ -38,7 +38,7 @@ import type { RequestPrincipal } from "../auth/principal.js";
 import { handleRequest } from "../handler.js";
 import type { ApiDeps, ApiRequest, Dispatcher } from "../http.js";
 import { splitToken } from "../tokens/jwt.js";
-import { verifyExecutionToken } from "../tokens/verify.js";
+import { verifyNightshiftToken } from "../tokens/verify.js";
 import { LOCAL_TOKEN_ISSUER, type SigningKeys } from "./credentials.js";
 import { LOCAL_BUCKET, localBodyOf, type ObjectStore } from "./objects.js";
 
@@ -70,7 +70,7 @@ export const executionTokenPrincipal = (
   const parts = splitToken(token);
   if (parts === undefined) return undefined;
   if ((parts.payload as { iss?: unknown } | null)?.iss !== LOCAL_TOKEN_ISSUER) return undefined;
-  const verified = verifyExecutionToken(token, {
+  const verified = verifyNightshiftToken(token, {
     publicKey: keys.publicKey,
     issuer: LOCAL_TOKEN_ISSUER,
     now,

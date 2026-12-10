@@ -124,6 +124,12 @@ import {
   putVerification,
 } from "./operations/records.js";
 import { deleteProjectSecret, listProjectSecrets, putProjectSecret } from "./operations/secrets.js";
+import {
+  createScopedToken,
+  getScopedTokenSelf,
+  listScopedTokens,
+  revokeScopedToken,
+} from "./operations/tokens.js";
 import { createArtifactUploadUrl } from "./operations/uploads.js";
 import { matchRoute, paramsWithQuery, type Route } from "./router.js";
 
@@ -227,6 +233,27 @@ export const ROUTES: readonly Route[] = [
     operation: "orgConfig.put",
     handler: putOrgConfig,
   },
+
+  // Scoped tokens (S-01): a person issues, lists and revokes; a token reads itself.
+  {
+    method: "POST",
+    path: "/orgs/{orgId}/tokens",
+    operation: "scopedToken.create",
+    handler: createScopedToken,
+  },
+  {
+    method: "GET",
+    path: "/orgs/{orgId}/tokens",
+    operation: "scopedToken.list",
+    handler: listScopedTokens,
+  },
+  {
+    method: "POST",
+    path: "/orgs/{orgId}/tokens/{tokenId}/revoke",
+    operation: "scopedToken.revoke",
+    handler: revokeScopedToken,
+  },
+  { method: "GET", path: "/token", operation: "scopedToken.getSelf", handler: getScopedTokenSelf },
 
   // An org's provider keys and its GitHub installations (P10, D-P10-23, D-P10-02, D-P10-28).
   {
@@ -748,6 +775,8 @@ export const handleRequest = async (deps: ApiDeps, request: ApiRequest): Promise
       dispatches: deps.stores.dispatches,
       programContracts: deps.stores.programContracts,
       runs: deps.stores.runs,
+      scopedTokens: deps.stores.scopedTokens,
+      clock: deps.clock,
       projectOrgs:
         deps.projectOrgs ??
         createProjectOrgCache({ projects: deps.stores.projects, clock: deps.clock }),

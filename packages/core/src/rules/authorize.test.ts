@@ -165,8 +165,11 @@ describe("the operation union", () => {
   });
 });
 
+/** A token's own record is the one thing a person has no claim to (S-01). */
+const PERSON_OPERATIONS = ALL_OPERATIONS.filter((o) => o !== "scopedToken.getSelf");
+
 describe("a user principal", () => {
-  it.each(ALL_OPERATIONS)("allows %s within its own organisation", (operation) => {
+  it.each(PERSON_OPERATIONS)("allows %s within its own organisation", (operation) => {
     expect(authorize(user, operation, ownTarget)).toEqual({ allowed: true });
   });
 
@@ -175,14 +178,14 @@ describe("a user principal", () => {
     expect(result).toMatchObject({ allowed: false, reason: "wrong_org" });
   });
 
-  it.each(ALL_OPERATIONS)("allows %s when the target has no organisation yet", (operation) => {
+  it.each(PERSON_OPERATIONS)("allows %s when the target has no organisation yet", (operation) => {
     // `project.list` and `project.put` are the real cases; asserting it for the
     // whole union proves the rule is about the target, not about the operation.
     expect(authorize(user, operation, {})).toEqual({ allowed: true });
   });
 
   it("is not affected by the node or the agent named in the target", () => {
-    for (const operation of ALL_OPERATIONS) {
+    for (const operation of PERSON_OPERATIONS) {
       expect(authorize(user, operation, siblingTarget)).toEqual({
         allowed: true,
       });
@@ -300,6 +303,10 @@ const EXPECTED_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
 };
 
 describe("an execution principal", () => {
@@ -740,12 +747,13 @@ describe("a scoped planner token (S-01, D-01)", () => {
     scopedTokenState: "live",
   };
   const isListing = (operation: Operation): boolean => operation === "project.list";
+  const isSelf = (operation: Operation): boolean => operation === "scopedToken.getSelf";
 
   it.each(ALL_OPERATIONS)("decides %s as the planner table says", (operation) => {
     const target = isListing(operation)
       ? { orgId: ORG_A, scopedTokenState: "live" as const }
       : live;
-    if (isListing(operation) || PLANNER_ALLOWED.includes(operation)) {
+    if (isListing(operation) || isSelf(operation) || PLANNER_ALLOWED.includes(operation)) {
       expect(authorize(scoped, operation, target)).toEqual({ allowed: true });
     } else {
       expect(authorize(scoped, operation, live)).toMatchObject({
@@ -809,6 +817,38 @@ describe("a scoped planner token (S-01, D-01)", () => {
       });
     },
   );
+
+  it.each(["scopedToken.create", "scopedToken.list", "scopedToken.revoke"] as const)(
+    "never lets a token %s (a token never mints, lists or revokes tokens)",
+    (operation) => {
+      expect(authorize(scoped, operation, live)).toMatchObject({
+        allowed: false,
+        reason: "scoped_forbidden_operation",
+      });
+    },
+  );
+
+  it("lets a token read its own record with no project, and nothing of its record while revoked or expired", () => {
+    const bare: AuthorizationTarget = { scopedTokenState: "live" };
+    expect(authorize(scoped, "scopedToken.getSelf", bare)).toEqual({ allowed: true });
+    expect(authorize(scoped, "scopedToken.getSelf", { scopedTokenState: "revoked" })).toMatchObject(
+      { reason: "token_revoked" },
+    );
+    expect(authorize(scoped, "scopedToken.getSelf", { scopedTokenState: "expired" })).toMatchObject(
+      { reason: "token_expired" },
+    );
+    expect(authorize(scoped, "scopedToken.getSelf", {})).toMatchObject({ allowed: false });
+  });
+
+  it("holds scopedToken.getSelf to a token: a person is not one", () => {
+    expect(authorize(user, "scopedToken.getSelf", { orgId: ORG_A })).toMatchObject({
+      allowed: false,
+    });
+    expect(authorize(user, "scopedToken.create", { orgId: ORG_A })).toEqual({ allowed: true });
+    expect(authorize(user, "scopedToken.create", { orgId: ORG_B })).toMatchObject({
+      allowed: false,
+    });
+  });
 
   it("refuses a token record's state before the table", () => {
     expect(

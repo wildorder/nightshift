@@ -33,7 +33,7 @@ import { userTokenFrom } from "../auth/acting-org.js";
 import type { RequestPrincipal } from "../auth/principal.js";
 import { splitToken } from "../tokens/jwt.js";
 import { createCachedPublicKey, type PublicKeySource } from "../tokens/kms.js";
-import { verifyExecutionToken } from "../tokens/verify.js";
+import { verifyNightshiftToken } from "../tokens/verify.js";
 
 /**
  * How long a fetched key is reused, and the bound the stack asserts on.
@@ -242,7 +242,7 @@ export const createAuthorizer =
 
     if (issuer === options.executionIssuer) {
       const key = await options.executionKey();
-      const verified = verifyExecutionToken(token, {
+      const verified = verifyNightshiftToken(token, {
         publicKey: key,
         issuer: options.executionIssuer,
         now: options.now(),

@@ -78,8 +78,27 @@ export const getProject: Handler = async ({ deps, params }) => ({
   body: await requireProject(deps.stores, projectIdFrom(params)),
 });
 
+/**
+ * What a token lists: the projects its stored record grants that still belong to
+ * its organisation. `authorize` has allowed the listing; this only filters, from
+ * the record (never the request), so a project that left the org is not shown.
+ */
+const listGrantedProjects = async (
+  { deps }: RouteContext,
+  token: Extract<RouteContext["principal"], { kind: "scoped" }>,
+) => {
+  const record = await deps.stores.scopedTokens.get(token.orgId, token.tokenId);
+  const items = [];
+  for (const projectId of record?.projectIds ?? []) {
+    const project = await deps.stores.projects.get(projectId);
+    if (project !== undefined && project.orgId === token.orgId) items.push(project);
+  }
+  return { status: 200, body: pageBody({ items }) };
+};
+
 export const listProjects: Handler = async (context) => {
   const page = parsePageQuery(context.request.query);
+  if (context.principal.kind === "scoped") return listGrantedProjects(context, context.principal);
   const orgId = actingOrg(context);
   const result = await withCursor(() => context.deps.stores.projects.listByOrg(orgId, page));
   return { status: 200, body: pageBody(result) };

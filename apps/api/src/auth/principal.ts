@@ -22,6 +22,8 @@ import {
   type ExecutionPrincipal,
   type OrgId,
   OrgIdSchema,
+  type ScopedTokenId,
+  ScopedTokenIdSchema,
   type UserId,
   UserIdSchema,
 } from "@nightshift/contracts";
@@ -35,10 +37,31 @@ export interface UserToken {
   readonly activeOrg?: OrgId;
 }
 
-export type RequestPrincipal = UserToken | ExecutionPrincipal;
+/**
+ * A verified scoped token (S-01): which token, and the org its claims name. Not
+ * a `ScopedPrincipal`: the token's name, role and projects are in its stored
+ * record, which `enforce` reads on every request, so none of them are here.
+ */
+export interface ScopedTokenRef {
+  readonly kind: "scoped";
+  readonly tokenId: ScopedTokenId;
+  readonly orgId: OrgId;
+}
+
+export type RequestPrincipal = UserToken | ExecutionPrincipal | ScopedTokenRef;
 
 export const isUserToken = (principal: RequestPrincipal): principal is UserToken =>
   principal.kind === "user";
+
+export const isScopedToken = (principal: RequestPrincipal): principal is ScopedTokenRef =>
+  principal.kind === "scoped";
+
+/** A scoped token as it crosses the authorizer → handler boundary. */
+export const ScopedTokenLikeSchema = z.strictObject({
+  kind: z.literal("scoped"),
+  tokenId: ScopedTokenIdSchema,
+  orgId: OrgIdSchema,
+});
 
 /**
  * A user token as it crosses the authorizer → handler boundary.
