@@ -12,7 +12,7 @@ import {
 const VALID_ULID = "01HF7YAT00GGGGGGGGGGGGGGGG";
 
 describe("identifier prefixes", () => {
-  it("covers exactly the prefixes ratified in D-P1-07 plus P20's meas", () => {
+  it("covers exactly the prefixes ratified in D-P1-07 plus P20's meas and S-01's tok", () => {
     expect([...ID_PREFIXES].sort()).toEqual(
       [
         "agent",
@@ -30,6 +30,7 @@ describe("identifier prefixes", () => {
         "prog",
         "route",
         "run",
+        "tok",
         "ver",
       ].sort(),
     );

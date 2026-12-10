@@ -37,6 +37,7 @@ export const EXAMPLE_IDS = {
   logArtifactId: `art_${ULID_B}`,
   eventId: `evt_${ULID_A}`,
   completionHistoryId: `comp_${ULID_A}`,
+  scopedTokenId: `tok_${ULID_A}`,
 } as const;
 
 const AT = "2026-09-13T12:00:00.000Z";
