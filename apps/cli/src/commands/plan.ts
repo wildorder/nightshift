@@ -744,9 +744,14 @@ export const ratifyVersionOf = async (
     environment.out(
       `put version ${written.version.version} of ${source.directory}: the plane's latest with this repository's nightshift.config.json under it`,
     );
-    latest = await planning.getVersion(source.scope);
+    // Exactly the version this call wrote, never an unversioned latest: a token
+    // version written since must meet the plane's `not_latest_version`, not be
+    // ratified because it happens to be latest.
+    latest = await planning.getVersion(source.scope, written.version.version);
     if (latest === undefined)
-      throw new UsageError(`the plane has no draft of \`${source.directory}\``);
+      throw new UsageError(
+        `the plane has no version ${written.version.version} of \`${source.directory}\``,
+      );
   }
   const ratified = await ratifyTarget(
     environment,

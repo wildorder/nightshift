@@ -157,6 +157,24 @@ describe("run's ratification", () => {
     expect(planning.ratifyVersion).toHaveBeenCalledWith(scope, "hash4");
   });
 
+  it("ratifies the version it wrote, never a token version that landed after the put", async () => {
+    let written = false;
+    planning.getVersion.mockImplementation(async (_s: unknown, n?: number) => {
+      if (n === undefined) return written ? version(5, token) : version(3, token);
+      if (n === 3) return version(3, token);
+      if (n === 4 && written) return version(4, person);
+      return undefined;
+    });
+    planning.putVersion.mockImplementation(async () => {
+      written = true;
+      return { version: { version: 4 } };
+    });
+    const { env } = environment();
+    await ratifyVersionOf(env, {} as Session, source, { version: 3 });
+    expect(planning.ratifyVersion).toHaveBeenCalledWith(scope, "hash4");
+    expect(planning.ratifyVersion).not.toHaveBeenCalledWith(scope, "hash5");
+  });
+
   it("with an older --version writes nothing and prints not_latest_version", async () => {
     held(3, token, { 2: version(2, person) });
     planning.ratifyVersion.mockRejectedValue(new PlanDraftError("not_latest_version", "stale"));
