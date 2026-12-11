@@ -129,6 +129,8 @@ const seed = async (stores: InMemoryStores): Promise<World> => {
       // installation route by the installation.
       provider: "anthropic",
       installationId: "1",
+      // S-01: a scoped token is named by its id.
+      tokenId: f.ids.next("tok"),
       // A-62: a project's secret.
       name: "NPM_TOKEN",
       // Pipkin M1b: a project line is named by its branch, one encoded segment.
@@ -251,6 +253,8 @@ const USER_REFUSED_LINE_WRITES: readonly string[] = [
   "line.revert_attempt",
   "line.push",
   "line.createBundleUploadUrl",
+  // A token's own record is not a person's to read (S-01).
+  "scopedToken.getSelf",
 ];
 
 describe("a user in the owning organisation is refused nothing", () => {

@@ -85,6 +85,10 @@ const FORBIDDEN: readonly Operation[] = [
   "orgGithub.get",
   "orgGithub.delete",
   "githubApp.get",
+  "scopedToken.create",
+  "scopedToken.list",
+  "scopedToken.revoke",
+  "scopedToken.getSelf",
 ];
 
 describe("the engine's table (D-P10-20)", () => {

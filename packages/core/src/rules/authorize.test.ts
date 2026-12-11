@@ -7,7 +7,14 @@
  * is that it can be checked completely, and because SC-P4-04 is the claim that a
  * worker's token does exactly the operations §4.4 grants and nothing else.
  */
-import { type OrgId, type Principal, PrincipalSchema, type UserId } from "@nightshift/contracts";
+import {
+  type OrgId,
+  type Principal,
+  PrincipalSchema,
+  type ProjectId,
+  type ScopedTokenId,
+  type UserId,
+} from "@nightshift/contracts";
 import { describe, expect, it } from "vitest";
 import { createFixturePair } from "../testing/factories.js";
 import {
@@ -19,6 +26,7 @@ import {
   EXECUTION_WRITABLE_NODE_STATUSES,
   type ExecutionAccess,
   type Operation,
+  PLANNER_ACCESS,
 } from "./authorize.js";
 import { EXECUTION_NODE_STATUSES } from "./transitions.js";
 
@@ -47,6 +55,72 @@ const execution: Principal = {
   agentId: OWN_AGENT,
   role: "worker",
 };
+
+const scoped: Principal = {
+  kind: "scoped",
+  tokenId: "tok_00000000000000000000000001" as ScopedTokenId,
+  orgId: ORG_A,
+  name: "plan-bot",
+  role: "planner",
+};
+
+/** What a planner may do (D-01): the allowed set, restated so the table is checked twice. */
+const PLANNER_ALLOWED: readonly Operation[] = [
+  "project.get",
+  "program.list",
+  "program.get",
+  "program.getPlanDocument",
+  "prerequisite.list",
+  "planDraft.get",
+  "planDraft.listByProject",
+  "planDraft.listVersions",
+  "planDraft.getVersion",
+  "planDraft.getLatestVersion",
+  "run.list",
+  "run.get",
+  "run.getState",
+  "node.list",
+  "node.get",
+  "node.listChildren",
+  "job.list",
+  "job.get",
+  "agent.get",
+  "agent.listByNode",
+  "event.list",
+  "decision.list",
+  "decision.get",
+  "checkpoint.list",
+  "checkpoint.get",
+  "verification.get",
+  "verification.listByNode",
+  "examination.get",
+  "examination.listByNode",
+  "routingDecision.listByNode",
+  "measurement.get",
+  "measurement.listByNode",
+  "measurement.listByRun",
+  "artifact.list",
+  "artifact.get",
+  "artifact.createDownloadUrl",
+  "dispatch.get",
+  "publication.list",
+  "gateHealth.get",
+  "computeUtilization.get",
+  "computeRecommendation.get",
+  "warmCache.get",
+  "line.get",
+  "feedback.get",
+  "feedback.listByProgram",
+  "completion.get",
+  "completion.listByRun",
+  "completion.listByProject",
+  // The writes: the plan's documents, a version, and marking it ready.
+  "program.createPlanUploadUrl",
+  "planDraft.putVersion",
+  "planDraft.markAwaitingOwner",
+];
+
+const GRANTED: readonly ProjectId[] = [here.scope.projectId];
 
 /** Its own run, its own node, its own agent: the only fully in-scope target. */
 const ownTarget: AuthorizationTarget = {
@@ -91,8 +165,11 @@ describe("the operation union", () => {
   });
 });
 
+/** A token's own record is the one thing a person has no claim to (S-01). */
+const PERSON_OPERATIONS = ALL_OPERATIONS.filter((o) => o !== "scopedToken.getSelf");
+
 describe("a user principal", () => {
-  it.each(ALL_OPERATIONS)("allows %s within its own organisation", (operation) => {
+  it.each(PERSON_OPERATIONS)("allows %s within its own organisation", (operation) => {
     expect(authorize(user, operation, ownTarget)).toEqual({ allowed: true });
   });
 
@@ -101,14 +178,14 @@ describe("a user principal", () => {
     expect(result).toMatchObject({ allowed: false, reason: "wrong_org" });
   });
 
-  it.each(ALL_OPERATIONS)("allows %s when the target has no organisation yet", (operation) => {
+  it.each(PERSON_OPERATIONS)("allows %s when the target has no organisation yet", (operation) => {
     // `project.list` and `project.put` are the real cases; asserting it for the
     // whole union proves the rule is about the target, not about the operation.
     expect(authorize(user, operation, {})).toEqual({ allowed: true });
   });
 
   it("is not affected by the node or the agent named in the target", () => {
-    for (const operation of ALL_OPERATIONS) {
+    for (const operation of PERSON_OPERATIONS) {
       expect(authorize(user, operation, siblingTarget)).toEqual({
         allowed: true,
       });
@@ -226,6 +303,10 @@ const EXPECTED_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
 };
 
 describe("an execution principal", () => {
@@ -505,9 +586,10 @@ describe("an execution principal", () => {
 });
 
 describe("the principal schema", () => {
-  it("accepts both kinds and nothing else", () => {
+  it("accepts the three kinds and nothing else", () => {
     expect(PrincipalSchema.parse(user)).toEqual(user);
     expect(PrincipalSchema.parse(execution)).toEqual(execution);
+    expect(PrincipalSchema.parse(scoped)).toEqual(scoped);
     expect(PrincipalSchema.safeParse({ kind: "service" }).success).toBe(false);
   });
 
@@ -655,5 +737,122 @@ describe("the project line (Pipkin M1b)", () => {
         expect(access, `${role} ${operation}`).toBe(lineRun ? "own_project_line" : "forbidden");
       }
     }
+  });
+});
+
+describe("a scoped planner token (S-01, D-01)", () => {
+  const live: AuthorizationTarget = {
+    ...ownTarget,
+    grantedProjectIds: GRANTED,
+    scopedTokenState: "live",
+  };
+  const isListing = (operation: Operation): boolean => operation === "project.list";
+  const isSelf = (operation: Operation): boolean => operation === "scopedToken.getSelf";
+
+  it.each(ALL_OPERATIONS)("decides %s as the planner table says", (operation) => {
+    const target = isListing(operation)
+      ? { orgId: ORG_A, scopedTokenState: "live" as const }
+      : live;
+    if (isListing(operation) || isSelf(operation) || PLANNER_ALLOWED.includes(operation)) {
+      expect(authorize(scoped, operation, target)).toEqual({ allowed: true });
+    } else {
+      expect(authorize(scoped, operation, live)).toMatchObject({
+        allowed: false,
+        reason: "scoped_forbidden_operation",
+      });
+    }
+  });
+
+  it("is allowed exactly the listed operations, and the table agrees", () => {
+    const granted = ALL_OPERATIONS.filter((o) => PLANNER_ACCESS[o] === "granted_project");
+    expect([...granted].sort()).toEqual([...PLANNER_ALLOWED].sort());
+    expect(ALL_OPERATIONS.filter((o) => PLANNER_ACCESS[o] === "granted_listing")).toEqual([
+      "project.list",
+    ]);
+  });
+
+  it.each(PLANNER_ALLOWED)("refuses %s once the token is revoked", (operation) => {
+    expect(authorize(scoped, operation, { ...live, scopedTokenState: "revoked" })).toMatchObject({
+      allowed: false,
+      reason: "token_revoked",
+    });
+  });
+
+  it.each(PLANNER_ALLOWED)("refuses %s once the token has expired", (operation) => {
+    expect(authorize(scoped, operation, { ...live, scopedTokenState: "expired" })).toMatchObject({
+      allowed: false,
+      reason: "token_expired",
+    });
+  });
+
+  it.each(ALL_OPERATIONS)("refuses %s when the token's state is unresolved", (operation) => {
+    const { scopedTokenState: _state, ...unresolved } = live;
+    expect(authorize(scoped, operation, unresolved)).toMatchObject({ allowed: false });
+  });
+
+  it.each(PLANNER_ALLOWED)("refuses %s when no granted projects are resolved", (operation) => {
+    const { grantedProjectIds: _granted, ...bare } = live;
+    expect(authorize(scoped, operation, bare)).toMatchObject({
+      allowed: false,
+      reason: "scoped_out_of_scope",
+    });
+  });
+
+  it.each(PLANNER_ALLOWED)("refuses %s for a project it is not granted", (operation) => {
+    expect(
+      authorize(scoped, operation, { ...live, projectId: elsewhere.scope.projectId }),
+    ).toMatchObject({ allowed: false, reason: "scoped_out_of_scope" });
+    expect(authorize(scoped, operation, { ...live, grantedProjectIds: [] })).toMatchObject({
+      allowed: false,
+      reason: "scoped_out_of_scope",
+    });
+  });
+
+  it.each([...PLANNER_ALLOWED, "project.list" as Operation])(
+    "refuses %s against another organisation",
+    (operation) => {
+      expect(authorize(scoped, operation, { ...live, orgId: ORG_B })).toMatchObject({
+        allowed: false,
+        reason: "scoped_out_of_scope",
+      });
+    },
+  );
+
+  it.each(["scopedToken.create", "scopedToken.list", "scopedToken.revoke"] as const)(
+    "never lets a token %s (a token never mints, lists or revokes tokens)",
+    (operation) => {
+      expect(authorize(scoped, operation, live)).toMatchObject({
+        allowed: false,
+        reason: "scoped_forbidden_operation",
+      });
+    },
+  );
+
+  it("lets a token read its own record with no project, and nothing of its record while revoked or expired", () => {
+    const bare: AuthorizationTarget = { scopedTokenState: "live" };
+    expect(authorize(scoped, "scopedToken.getSelf", bare)).toEqual({ allowed: true });
+    expect(authorize(scoped, "scopedToken.getSelf", { scopedTokenState: "revoked" })).toMatchObject(
+      { reason: "token_revoked" },
+    );
+    expect(authorize(scoped, "scopedToken.getSelf", { scopedTokenState: "expired" })).toMatchObject(
+      { reason: "token_expired" },
+    );
+    expect(authorize(scoped, "scopedToken.getSelf", {})).toMatchObject({ allowed: false });
+  });
+
+  it("holds scopedToken.getSelf to a token: a person is not one", () => {
+    expect(authorize(user, "scopedToken.getSelf", { orgId: ORG_A })).toMatchObject({
+      allowed: false,
+    });
+    expect(authorize(user, "scopedToken.create", { orgId: ORG_A })).toEqual({ allowed: true });
+    expect(authorize(user, "scopedToken.create", { orgId: ORG_B })).toMatchObject({
+      allowed: false,
+    });
+  });
+
+  it("refuses a token record's state before the table", () => {
+    expect(
+      authorize(scoped, "program.ratify", { ...live, scopedTokenState: "revoked" }),
+    ).toMatchObject({ reason: "token_revoked" });
   });
 });

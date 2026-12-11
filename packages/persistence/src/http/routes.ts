@@ -22,11 +22,19 @@ import type {
   ProjectId,
   RoutingDecisionId,
   RunId,
+  ScopedTokenId,
   VerificationId,
 } from "@nightshift/contracts";
 import type { ProgramScope, RunScope } from "@nightshift/core";
 
 export const routes = {
+  /** An org's scoped tokens (S-01): `POST` issues one, `GET` lists them. */
+  orgTokens: (orgId: OrgId) => `/orgs/${orgId}/tokens`,
+  /** `POST` only: revokes the token. */
+  orgTokenRevoke: (orgId: OrgId, tokenId: ScopedTokenId) =>
+    `${routes.orgTokens(orgId)}/${tokenId}/revoke`,
+  /** `GET` only: the token making the request reads its own record. */
+  token: () => "/token",
   /** An org's routing and examination policy (P8). */
   orgConfig: (orgId: OrgId) => `/orgs/${orgId}/config`,
   /** An org's provider keys (P10, D-P10-23): `PUT` one, `GET` the views. */

@@ -16,21 +16,27 @@ import type { Profile, Transport } from "@nightshift/persistence/http";
 import {
   createFetchTransport,
   createHttpStores,
-  createTokenProvider,
   isTokenProfile,
   readLocalToken,
   refreshIdToken,
   requireCredentials,
-  requireProfile,
+  resolveSession,
   staticTokenProvider,
 } from "@nightshift/persistence/http";
 import type { CliEnvironment } from "./environment.js";
 
 export interface Session {
-  readonly profile: Profile;
+  /** Absent for a session opened from `NIGHTSHIFT_API_ENDPOINT` and a token in the environment. */
+  readonly profile?: Profile;
+  readonly endpoint: string;
+  /** The stage, only when the endpoint is `https://api.<stage>.nightshift.wildorder.dev`. */
+  readonly hostedStage?: string;
   readonly transport: Transport;
   readonly stores: ProjectStores;
 }
+
+const resolveFor = (environment: CliEnvironment) =>
+  resolveSession({ paths: environment.paths, fetch: environment.fetch, clock: environment.clock });
 
 /**
  * A session over a cached, lazily refreshed ID token.
@@ -39,23 +45,24 @@ export interface Session {
  * command that ends up making none mints no token at all.
  */
 export const openSession = async (environment: CliEnvironment): Promise<Session> => {
-  const profile = await requireProfile(environment.paths);
+  const resolved = await resolveFor(environment);
   const transport = createFetchTransport({
-    endpoint: profile.apiEndpoint,
-    tokens: createTokenProvider({
-      profile,
-      paths: environment.paths,
-      fetch: environment.fetch,
-      clock: environment.clock,
-    }),
+    endpoint: resolved.endpoint,
+    tokens: resolved.tokens,
     fetch: environment.fetch,
     clock: environment.clock,
   });
-  return { profile, transport, stores: createHttpStores({ transport }) };
+  return {
+    ...(resolved.profile === undefined ? {} : { profile: resolved.profile }),
+    endpoint: resolved.endpoint,
+    ...(resolved.hostedStage === undefined ? {} : { hostedStage: resolved.hostedStage }),
+    transport,
+    stores: createHttpStores({ transport }),
+  };
 };
 
 export interface FreshSession extends Session {
-  /** The ID token this session was opened with, minted just now. */
+  /** The bearer this session was opened with: minted just now, or the environment's token. */
   readonly idToken: string;
 }
 
@@ -68,20 +75,32 @@ export interface FreshSession extends Session {
  * refresh token still works, which is half of what the operator is asking.
  */
 export const openFreshSession = async (environment: CliEnvironment): Promise<FreshSession> => {
-  const profile = await requireProfile(environment.paths);
-  // A local instance's bearer is its token file; a hosted stage's is minted now.
-  const idToken = isTokenProfile(profile)
-    ? await readLocalToken(profile.tokenFile)
-    : await refreshIdToken(
-        profile,
-        (await requireCredentials(environment.paths)).refreshToken,
-        environment.fetch,
-      );
+  const resolved = await resolveFor(environment);
+  const { profile } = resolved;
+  // An environment session's bearer is the environment's token; a local
+  // instance's is its token file; a hosted stage's is minted now.
+  const idToken =
+    profile === undefined
+      ? await resolved.tokens.idToken()
+      : isTokenProfile(profile)
+        ? await readLocalToken(profile.tokenFile)
+        : await refreshIdToken(
+            profile,
+            (await requireCredentials(environment.paths)).refreshToken,
+            environment.fetch,
+          );
   const transport = createFetchTransport({
-    endpoint: profile.apiEndpoint,
+    endpoint: resolved.endpoint,
     tokens: staticTokenProvider(idToken),
     fetch: environment.fetch,
     clock: environment.clock,
   });
-  return { profile, transport, stores: createHttpStores({ transport }), idToken };
+  return {
+    ...(profile === undefined ? {} : { profile }),
+    endpoint: resolved.endpoint,
+    ...(resolved.hostedStage === undefined ? {} : { hostedStage: resolved.hostedStage }),
+    transport,
+    stores: createHttpStores({ transport }),
+    idToken,
+  };
 };

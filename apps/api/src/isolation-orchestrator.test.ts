@@ -97,6 +97,8 @@ const seed = async (stores: InMemoryStores): Promise<World> => {
       version: "1",
       provider: "anthropic",
       installationId: "1",
+      // S-01: a scoped token is named by its id.
+      tokenId: f.ids.next("tok"),
       // A-62: a project's secret.
       name: "NPM_TOKEN",
       // Pipkin M1b: a project line is named by its branch, one encoded segment.

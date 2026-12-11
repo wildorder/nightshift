@@ -18,10 +18,18 @@
  *    §4.4 table. No store is touched at all: an execution's reach is its own
  *    chain, which is in its token.
  *
+ * 4. For a **scoped token**, the token's stored record is read **on every
+ *    request**, with no cache, so a revocation takes effect on the next call. A
+ *    missing record is a 403. The record alone says whether the token is live,
+ *    revoked or expired (against the injected clock), which projects it is
+ *    granted, and its name and role: nothing is taken from the token's claims
+ *    or the request but the token's id. The target's owning org is read as for
+ *    a user, and `authorize` decides from the table.
+ *
  * Nothing here verifies a token. The authorizer did that (A-36), and a signature
  * check in this file would mean the design had drifted.
  */
-import type { OrgId, Principal, ProjectId } from "@nightshift/contracts";
+import type { OrgId, Principal, ProjectId, ScopedToken } from "@nightshift/contracts";
 import {
   type AuthorizationTarget,
   authorize,
@@ -37,11 +45,12 @@ import {
   type ProjectStore,
   READ_OPERATIONS,
   type RunStore,
+  type ScopedTokenStore,
 } from "@nightshift/core";
 import { HttpError } from "../http.js";
 import type { PathParams } from "../params.js";
 import { describeRefusal, resolveActingOrg } from "./acting-org.js";
-import { isUserToken, type RequestPrincipal } from "./principal.js";
+import { isScopedToken, isUserToken, type RequestPrincipal } from "./principal.js";
 
 /**
  * A project's owning organisation, cached per function instance.
@@ -177,7 +186,18 @@ export interface EnforceOptions {
   readonly programContracts: Pick<ProgramContractStore, "get">;
   /** The caller's run, read to learn whether it is still live (the line's current owner). */
   readonly runs: Pick<RunStore, "get">;
+  /** A scoped token's record, read on every request and never cached (S-01). */
+  readonly scopedTokens: Pick<ScopedTokenStore, "get">;
+  /** Decides whether a token's record has expired. */
+  readonly clock: Clock;
 }
+
+/** Live, revoked or expired, from the record and the clock alone. Revocation wins. */
+const scopedTokenStateOf = (record: ScopedToken, nowMs: number): "live" | "revoked" | "expired" => {
+  if (record.revokedAt !== undefined) return "revoked";
+  if (record.expiresAt !== null && Date.parse(record.expiresAt) <= nowMs) return "expired";
+  return "live";
+};
 
 /** How far up a parent chain is followed before the answer is "outside". */
 const MAX_ANCESTRY_STEPS = 64;
@@ -251,6 +271,30 @@ export const enforce = async (options: EnforceOptions): Promise<Principal> => {
     ...targetFrom(params, options.body),
     ...(requested === undefined ? {} : { requestedNodeStatus: requested }),
   };
+
+  if (isScopedToken(principal)) {
+    const record = await options.scopedTokens.get(principal.orgId, principal.tokenId);
+    if (record === undefined) {
+      throw new HttpError(403, "token_not_found", "the token has no record and may not act");
+    }
+    const scoped: Principal = {
+      kind: "scoped",
+      tokenId: record.tokenId,
+      orgId: record.orgId,
+      name: record.name,
+      role: record.role,
+    };
+    const projectId = target.projectId;
+    const owner = projectId === undefined ? undefined : await options.projectOrgs.orgOf(projectId);
+    const decision = authorize(scoped, operation, {
+      ...target,
+      ...(owner === undefined ? {} : { orgId: owner }),
+      grantedProjectIds: record.projectIds,
+      scopedTokenState: scopedTokenStateOf(record, options.clock.now()),
+    });
+    if (!decision.allowed) throw new HttpError(403, decision.reason, decision.detail);
+    return scoped;
+  }
 
   if (!isUserToken(principal)) {
     // Only an orchestrator's table has a reach that depends on the tree, and

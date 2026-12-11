@@ -14,8 +14,17 @@
  * any claim logic at all.
  */
 import { createPublicKey, type KeyObject, verify as verifySignature } from "node:crypto";
-import type { ExecutionPrincipal, ExecutionTokenClaims } from "@nightshift/contracts";
-import { EXECUTION_TOKEN_AUDIENCE, ExecutionTokenClaimsSchema } from "@nightshift/contracts";
+import type {
+  ExecutionPrincipal,
+  ExecutionTokenClaims,
+  ScopedTokenClaims,
+} from "@nightshift/contracts";
+import {
+  EXECUTION_TOKEN_AUDIENCE,
+  ExecutionTokenClaimsSchema,
+  ScopedTokenClaimsSchema,
+} from "@nightshift/contracts";
+import type { ScopedTokenRef } from "../auth/principal.js";
 import { hasExecutionTokenHeader, splitToken } from "./jwt.js";
 
 export type ExecutionTokenRefusal =
@@ -31,7 +40,10 @@ export type ExecutionTokenRefusal =
   | "expired"
   /** `iat` is in the future beyond the allowed skew. */
   | "not_yet_valid"
-  /** Verified and well formed, but the claims are not an execution principal. */
+  /**
+   * Verified and well formed, but the claims are not the kind of token asked
+   * for: an execution token presented as a scoped one, or the reverse.
+   */
   | "bad_claims";
 
 export type ExecutionTokenVerification =
@@ -60,25 +72,46 @@ export interface VerifyExecutionTokenOptions {
  */
 export const DEFAULT_CLOCK_SKEW_SECONDS = 60;
 
-const refused = (reason: ExecutionTokenRefusal): ExecutionTokenVerification => ({
+const refused = (
+  reason: ExecutionTokenRefusal,
+): { readonly ok: false; readonly reason: ExecutionTokenRefusal } => ({
   ok: false,
   reason,
 });
+
+/** A verified scoped token: who it names. What it reaches is its stored record's to say. */
+export type ScopedTokenVerification =
+  | {
+      readonly ok: true;
+      readonly principal: ScopedTokenRef;
+      readonly claims: ScopedTokenClaims;
+    }
+  | { readonly ok: false; readonly reason: ExecutionTokenRefusal };
+
+/** Either kind of Nightshift-signed token, told apart by `nightshift.kind` and parsed strictly as that kind. */
+export type NightshiftTokenVerification =
+  | Extract<ExecutionTokenVerification, { ok: true }>
+  | Extract<ScopedTokenVerification, { ok: true }>
+  | { readonly ok: false; readonly reason: ExecutionTokenRefusal };
 
 /** A `KeyObject` from the SPKI DER bytes `kms:GetPublicKey` answers with. */
 export const publicKeyFromSpki = (der: Uint8Array): KeyObject =>
   createPublicKey({ key: Buffer.from(der), format: "der", type: "spki" });
 
-export const verifyExecutionToken = (
+/**
+ * Shape, header and **signature**: everything that must hold before any claim
+ * is read. Returns the payload, still untrusted as to its content.
+ */
+const verifiedPayload = (
   token: string,
   options: VerifyExecutionTokenOptions,
-): ExecutionTokenVerification => {
+): { readonly ok: true; readonly payload: unknown } | ReturnType<typeof refused> => {
   const parts = splitToken(token);
   if (parts === undefined) return refused("malformed");
   if (!hasExecutionTokenHeader(parts.header)) return refused("wrong_algorithm");
 
-  // The signature first. Everything below this line is reading a claim, and a
-  // claim is only worth reading once the bytes it sits in are known to be ours.
+  // The signature first. Everything after this reads a claim, and a claim is
+  // only worth reading once the bytes it sits in are known to be ours.
   let signatureIsValid: boolean;
   try {
     signatureIsValid = verifySignature(
@@ -92,8 +125,14 @@ export const verifyExecutionToken = (
     return refused("bad_signature");
   }
   if (!signatureIsValid) return refused("bad_signature");
+  return { ok: true, payload: parts.payload };
+};
 
-  const parsed = ExecutionTokenClaimsSchema.safeParse(parts.payload);
+const verifyExecutionClaims = (
+  payload: unknown,
+  options: VerifyExecutionTokenOptions,
+): ExecutionTokenVerification => {
+  const parsed = ExecutionTokenClaimsSchema.safeParse(payload);
   if (!parsed.success) return refused("bad_claims");
   const claims = parsed.data;
 
@@ -110,4 +149,69 @@ export const verifyExecutionToken = (
   if (claims.iat - skew > nowSeconds) return refused("not_yet_valid");
 
   return { ok: true, principal: claims.nightshift, claims };
+};
+
+const verifyScopedClaims = (
+  payload: unknown,
+  options: VerifyExecutionTokenOptions,
+): ScopedTokenVerification => {
+  const parsed = ScopedTokenClaimsSchema.safeParse(payload);
+  if (!parsed.success) return refused("bad_claims");
+  const claims = parsed.data;
+
+  if (claims.iss !== options.issuer) return refused("wrong_issuer");
+  if (claims.aud !== EXECUTION_TOKEN_AUDIENCE) return refused("wrong_audience");
+  if (claims.sub !== claims.nightshift.tokenId) return refused("bad_claims");
+
+  const skew = options.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
+  const nowSeconds = Math.floor(options.now / 1000);
+  // `exp` is only a convenience copy of the record's `expiresAt` (absent for
+  // "never"); the record decides, on every request, in `enforce`.
+  if (claims.exp !== undefined && claims.exp + skew <= nowSeconds) return refused("expired");
+  if (claims.iat - skew > nowSeconds) return refused("not_yet_valid");
+
+  return {
+    ok: true,
+    principal: {
+      kind: "scoped",
+      tokenId: claims.nightshift.tokenId,
+      orgId: claims.nightshift.orgId,
+    },
+    claims,
+  };
+};
+
+/** An execution token. A scoped token's claims are `bad_claims` here: neither passes as the other. */
+export const verifyExecutionToken = (
+  token: string,
+  options: VerifyExecutionTokenOptions,
+): ExecutionTokenVerification => {
+  const verified = verifiedPayload(token, options);
+  return verified.ok ? verifyExecutionClaims(verified.payload, options) : verified;
+};
+
+/** A scoped token. An execution token's claims are `bad_claims` here. */
+export const verifyScopedToken = (
+  token: string,
+  options: VerifyExecutionTokenOptions,
+): ScopedTokenVerification => {
+  const verified = verifiedPayload(token, options);
+  return verified.ok ? verifyScopedClaims(verified.payload, options) : verified;
+};
+
+/**
+ * A Nightshift-signed token of either kind. The signature is checked first; then
+ * `nightshift.kind` (read only to choose which strict schema to parse with)
+ * picks the verifier, and that verifier refuses anything of the other kind.
+ */
+export const verifyNightshiftToken = (
+  token: string,
+  options: VerifyExecutionTokenOptions,
+): NightshiftTokenVerification => {
+  const verified = verifiedPayload(token, options);
+  if (!verified.ok) return verified;
+  const kind = (verified.payload as { nightshift?: { kind?: unknown } } | null)?.nightshift?.kind;
+  if (kind === "execution") return verifyExecutionClaims(verified.payload, options);
+  if (kind === "scoped") return verifyScopedClaims(verified.payload, options);
+  return refused("bad_claims");
 };

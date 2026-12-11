@@ -6,6 +6,8 @@ import {
   defaultsFor,
   INTERACTIVE_CLIENT_IDS,
   isGeneratedEndpoint,
+  studioHostnameFor,
+  studioPlanUrlFor,
 } from "./hostnames.js";
 
 describe("stage defaults (D-P3-18)", () => {
@@ -30,5 +32,14 @@ describe("stage defaults (D-P3-18)", () => {
       true,
     );
     expect(isGeneratedEndpoint("https://api.dev.nightshift.wildorder.dev")).toBe(false);
+  });
+});
+
+describe("the Studio address", () => {
+  it("pins the literal the CDK rule also pins", () => {
+    expect(studioHostnameFor("dev")).toBe("studio.dev.nightshift.wildorder.dev");
+    expect(studioPlanUrlFor("dev", { projectId: "proj_1", programId: "prog_2" })).toBe(
+      "https://studio.dev.nightshift.wildorder.dev/projects/proj_1/programs/prog_2/plan",
+    );
   });
 });

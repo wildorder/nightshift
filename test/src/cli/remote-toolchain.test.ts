@@ -159,6 +159,7 @@ describe("dispatchRun carries the toolchain (P16 D-03)", () => {
     const posted: ControlPlaneRequest[] = [];
     const session = {
       profile: undefined as never,
+      endpoint: "https://api.invalid",
       stores: undefined as never,
       transport: async (request: ControlPlaneRequest) => {
         if (request.path.startsWith("/projects/") && request.path.endsWith("/dispatch")) {

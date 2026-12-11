@@ -25,8 +25,9 @@ import {
   ExecutionTokenStateError,
   executionTokenLifetimeSeconds,
   mintExecutionToken,
+  mintScopedToken,
 } from "./mint.js";
-import { verifyExecutionToken } from "./verify.js";
+import { verifyExecutionToken, verifyNightshiftToken, verifyScopedToken } from "./verify.js";
 
 const ISSUER = "https://api.dev.nightshift.wildorder.dev";
 const OTHER_ISSUER = "https://api.prod.nightshift.wildorder.dev";
@@ -230,5 +231,97 @@ describe("verifying", () => {
       now: NOW,
     });
     expect(verify(forged.token)).toEqual({ ok: false, reason: "bad_signature" });
+  });
+});
+
+describe("the two Nightshift token kinds (S-01)", () => {
+  const record = {
+    schemaVersion: 1 as const,
+    tokenId: here.ids.next("tok"),
+    orgId: here.ids.next("org"),
+    name: "planner",
+    role: "planner" as const,
+    projectIds: [here.scope.projectId],
+    createdBy: { userId: "58819310-5081-70f2-81fe-66601586db46" as never },
+    createdAt: new Date(NOW).toISOString(),
+    expiresAt: new Date(NOW + 3_600_000).toISOString(),
+  };
+  const scoped = () => mintScopedToken(signer, { record, issuer: ISSUER, now: NOW });
+  const options = { publicKey: nightshiftKeys.publicKey, issuer: ISSUER, now: NOW };
+
+  it("verifies a scoped token as a scoped one", async () => {
+    const { token } = await scoped();
+    expect(verifyScopedToken(token, options)).toMatchObject({
+      ok: true,
+      principal: { kind: "scoped", tokenId: record.tokenId, orgId: record.orgId },
+    });
+    expect(verifyNightshiftToken(token, options)).toMatchObject({
+      ok: true,
+      principal: { kind: "scoped" },
+    });
+  });
+
+  it("refuses scoped claims presented as an execution token", async () => {
+    const { token } = await scoped();
+    expect(verifyExecutionToken(token, options)).toEqual({ ok: false, reason: "bad_claims" });
+  });
+
+  it("refuses execution claims presented as a scoped token", async () => {
+    const minted = await mintExecutionToken(signer, {
+      agent: own.agent,
+      node: own.node,
+      run: own.run,
+      program: own.program,
+      issuer: ISSUER,
+      now: NOW,
+    });
+    expect(verifyScopedToken(minted.token, options)).toEqual({ ok: false, reason: "bad_claims" });
+    expect(verifyNightshiftToken(minted.token, options)).toMatchObject({
+      ok: true,
+      principal: { kind: "execution" },
+    });
+  });
+
+  it("refuses scoped claims that carry anything more, or a mismatched kind", async () => {
+    const resign = (payload: unknown) => {
+      const prefix = `${encodeSegment({ alg: "RS256", typ: "JWT" })}.${encodeSegment(payload)}`;
+      const signature = signWith("sha256", Buffer.from(prefix), nightshiftKeys.privateKey);
+      return `${prefix}.${signature.toString("base64url")}`;
+    };
+    const claims = (await scoped()).claims;
+    expect(verifyScopedToken(resign({ ...claims, projectIds: ["x"] }), options)).toMatchObject({
+      ok: false,
+      reason: "bad_claims",
+    });
+    const wrongKind = { ...claims, nightshift: { ...claims.nightshift, kind: "execution" } };
+    expect(verifyNightshiftToken(resign(wrongKind), options)).toMatchObject({
+      ok: false,
+      reason: "bad_claims",
+    });
+    expect(verifyNightshiftToken(resign({ ...claims, nightshift: {} }), options)).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it("refuses a scoped token past its exp, another key, and another issuer; accepts one with no exp", async () => {
+    const { token } = await scoped();
+    expect(verifyScopedToken(token, { ...options, now: NOW + 4_000_000 })).toMatchObject({
+      reason: "expired",
+    });
+    expect(
+      verifyScopedToken(token, { ...options, publicKey: attackerKeys.publicKey }),
+    ).toMatchObject({ reason: "bad_signature" });
+    expect(verifyScopedToken(token, { ...options, issuer: OTHER_ISSUER })).toMatchObject({
+      reason: "wrong_issuer",
+    });
+    const never = await mintScopedToken(signer, {
+      record: { ...record, expiresAt: null },
+      issuer: ISSUER,
+      now: NOW,
+    });
+    expect(never.claims).not.toHaveProperty("exp");
+    expect(
+      verifyScopedToken(never.token, { ...options, now: NOW + 10 * 365 * 24 * 3600_000 }),
+    ).toMatchObject({ ok: true });
   });
 });

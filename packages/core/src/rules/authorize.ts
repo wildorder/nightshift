@@ -2,14 +2,15 @@
  * Who may do what (P4 §4.4; D-P4-01, D-P4-05, A-33, A-34, A-35).
  *
  * One pure function over a closed operation list. Not a permission language:
- * there are two principal kinds and a fixed set of operations, which is what
+ * there are three principal kinds (a person, an agent, a scoped token) and a fixed set of operations, which is what
  * makes "a worker can do exactly four things" an exhaustive unit test rather
  * than an audit.
  *
  * The API calls this in exactly one place, before dispatching to an operation
  * (SC-P4-08). Nothing here reads anything: the caller supplies the target's
- * ownership chain, and for a user principal the target's owning organisation,
- * which it resolves through a cache.
+ * ownership chain, and for a user or scoped principal the target's owning organisation,
+ * which it resolves through a cache, and for a scoped token the stored facts of
+ * its record (granted projects, state).
  *
  * ## How D-P4-05 is read
  *
@@ -52,6 +53,7 @@ import type {
   ProgramId,
   ProjectId,
   RunId,
+  ScopedTokenRole,
 } from "@nightshift/contracts";
 
 /**
@@ -193,7 +195,12 @@ export type Operation =
   | "orgGithub.put"
   | "orgGithub.get"
   | "orgGithub.delete"
-  | "githubApp.get";
+  | "githubApp.get"
+  // S-01: a person issues, lists and revokes an org's scoped tokens; a token reads itself.
+  | "scopedToken.create"
+  | "scopedToken.list"
+  | "scopedToken.revoke"
+  | "scopedToken.getSelf";
 
 /**
  * How far an execution principal reaches for one operation.
@@ -402,6 +409,10 @@ export const EXECUTION_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
 };
 
 /**
@@ -559,6 +570,10 @@ export const ORCHESTRATOR_ACCESS: Readonly<Record<Operation, ExecutionAccess>> =
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
 };
 
 /**
@@ -753,6 +768,152 @@ export const ENGINE_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "orgGithub.get": "forbidden",
   "orgGithub.delete": "forbidden",
   "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  "scopedToken.getSelf": "forbidden",
+};
+
+/**
+ * How far a scoped token reaches for one operation (S-01).
+ *
+ * - `forbidden` — never, whatever the target.
+ * - `granted_project` — allowed when the target's project is one the token's
+ *   stored record grants, and the project's organisation is the token's.
+ * - `granted_listing` — `project.list` alone: the operation filters its answer
+ *   to the granted projects, so the check here is only the organisation.
+ * - `own_record` — `scopedToken.getSelf` alone: needs no project, and the
+ *   operation reads only the record of the token making the request.
+ */
+export type ScopedAccess = "forbidden" | "granted_project" | "granted_listing" | "own_record";
+
+/**
+ * The §D-01 table for a `planner` token, exhaustive over `Operation`.
+ *
+ * A `Record`, as the execution tables are: adding an operation without deciding
+ * what a token may do with it is a type error. A planner reads every record its
+ * granted projects hold (transcripts and verification logs included), uploads
+ * and writes plan versions, and marks a draft ready for its owner. Ratifying,
+ * answering, running and every other write are a person's or an execution's.
+ */
+export const PLANNER_ACCESS: Readonly<Record<Operation, ScopedAccess>> = {
+  "project.list": "granted_listing",
+  "project.put": "forbidden",
+  "project.get": "granted_project",
+  "program.list": "granted_project",
+  "program.put": "forbidden",
+  "program.get": "granted_project",
+  "program.ratify": "forbidden",
+  "program.createPlanUploadUrl": "granted_project",
+  "program.getPlanDocument": "granted_project",
+  "prerequisite.list": "granted_project",
+  "prerequisite.put": "forbidden",
+  "planDraft.get": "granted_project",
+  "planDraft.listByProject": "granted_project",
+  "planDraft.listVersions": "granted_project",
+  "planDraft.getVersion": "granted_project",
+  "planDraft.getLatestVersion": "granted_project",
+  "planDraft.putVersion": "granted_project",
+  "planDraft.markAwaitingOwner": "granted_project",
+  "planDraft.answer": "forbidden",
+  "planDraft.requestChanges": "forbidden",
+  "planDraft.decline": "forbidden",
+  "run.list": "granted_project",
+  "run.put": "forbidden",
+  "run.get": "granted_project",
+  "run.getState": "granted_project",
+  "node.list": "granted_project",
+  "node.put": "forbidden",
+  "node.get": "granted_project",
+  "node.listChildren": "granted_project",
+  "job.list": "granted_project",
+  "job.put": "forbidden",
+  "job.get": "granted_project",
+  "agent.put": "forbidden",
+  "agent.get": "granted_project",
+  "agent.listByNode": "granted_project",
+  "agent.mintToken": "forbidden",
+  "event.append": "forbidden",
+  "event.list": "granted_project",
+  "decision.list": "granted_project",
+  "decision.put": "forbidden",
+  "decision.get": "granted_project",
+  "checkpoint.list": "granted_project",
+  "checkpoint.put": "forbidden",
+  "checkpoint.get": "granted_project",
+  "verification.put": "forbidden",
+  "verification.get": "granted_project",
+  "verification.listByNode": "granted_project",
+  "examination.put": "forbidden",
+  "examination.get": "granted_project",
+  "examination.listByNode": "granted_project",
+  "routingDecision.put": "forbidden",
+  "routingDecision.listByNode": "granted_project",
+  "measurement.put": "forbidden",
+  "measurement.get": "granted_project",
+  "measurement.listByNode": "granted_project",
+  "measurement.listByRun": "granted_project",
+  "artifact.list": "granted_project",
+  "artifact.put": "forbidden",
+  "artifact.get": "granted_project",
+  "artifact.createUploadUrl": "forbidden",
+  "artifact.createDownloadUrl": "granted_project",
+  "orgConfig.get": "forbidden",
+  "orgConfig.put": "forbidden",
+  "dispatch.create": "forbidden",
+  "dispatch.get": "granted_project",
+  "dispatch.pause": "forbidden",
+  "dispatch.cancel": "forbidden",
+  "dispatch.resume": "forbidden",
+  "dispatch.heartbeat": "forbidden",
+  "line.get": "granted_project",
+  "line.takeBatch": "forbidden",
+  "line.settle": "forbidden",
+  "line.attempt": "forbidden",
+  "line.push": "forbidden",
+  "line.createBundleUploadUrl": "forbidden",
+  "line.requeue": "forbidden",
+  "line.accept": "forbidden",
+  "line.discard": "forbidden",
+  "line.revert": "forbidden",
+  "line.revert_attempt": "forbidden",
+  "publication.request": "forbidden",
+  "publication.strand": "forbidden",
+  "publication.list": "granted_project",
+  "publication.retry": "forbidden",
+  "computeUtilization.get": "granted_project",
+  "computeRecommendation.get": "granted_project",
+  "warmCache.get": "granted_project",
+  "gateHealth.get": "granted_project",
+  "gateHealth.put": "forbidden",
+  "feedback.get": "granted_project",
+  "feedback.put": "forbidden",
+  "feedback.listByProgram": "granted_project",
+  "completion.get": "granted_project",
+  "completion.put": "forbidden",
+  "completion.listByRun": "granted_project",
+  "completion.listByProject": "granted_project",
+  "orgCredential.put": "forbidden",
+  "orgCredential.list": "forbidden",
+  "projectSecret.put": "forbidden",
+  "projectSecret.list": "forbidden",
+  "projectSecret.delete": "forbidden",
+  "orgGithub.put": "forbidden",
+  "orgGithub.get": "forbidden",
+  "orgGithub.delete": "forbidden",
+  "githubApp.get": "forbidden",
+  "scopedToken.create": "forbidden",
+  "scopedToken.list": "forbidden",
+  "scopedToken.revoke": "forbidden",
+  // A token reads its own record and nothing else; no project is involved.
+  "scopedToken.getSelf": "own_record",
+};
+
+/** The table for a scoped token's role. Exhaustive over `ScopedTokenRole` by construction. */
+export const SCOPED_ACCESS_BY_ROLE: Readonly<
+  Record<ScopedTokenRole, Readonly<Record<Operation, ScopedAccess>>>
+> = {
+  planner: PLANNER_ACCESS,
 };
 
 /** The table for a role. Exhaustive over `ExecutionRole` by construction. */
@@ -876,6 +1037,17 @@ export interface AuthorizationTarget {
   readonly lineBranchOfProgram?: string;
   /** For an engine's `line.*` write: whether the caller's run record is non-terminal. */
   readonly callerRunLive?: boolean;
+  /**
+   * For a scoped token only (S-01): the projects its stored record grants, a
+   * **stored fact** the API resolves from the token's record on every request,
+   * never from its claims. Absent means unresolved, which refuses.
+   */
+  readonly grantedProjectIds?: readonly ProjectId[];
+  /**
+   * For a scoped token only: whether its stored record is live, revoked or past
+   * its expiry, resolved by the API (which owns the clock). Absent refuses.
+   */
+  readonly scopedTokenState?: "live" | "revoked" | "expired";
 }
 
 /**
@@ -920,7 +1092,15 @@ export type AuthorizationRefusal =
   /** An execution attempted an operation no execution may perform. */
   | "execution_forbidden_operation"
   /** An engine wrote under a generation the dispatch has moved past (P10, D-P10-18). */
-  | "stale_generation";
+  | "stale_generation"
+  /** A scoped token attempted an operation no scoped token of its role may perform. */
+  | "scoped_forbidden_operation"
+  /** A scoped token reached a project it is not granted, or another organisation. */
+  | "scoped_out_of_scope"
+  /** The scoped token's record is revoked. */
+  | "token_revoked"
+  /** The scoped token's record is past its expiry. */
+  | "token_expired";
 
 export interface Allowed {
   readonly allowed: true;
@@ -983,9 +1163,58 @@ const authorizeUser = (
   operation: Operation,
   target: AuthorizationTarget,
 ): Authorization =>
-  target.orgId === undefined || target.orgId === principal.orgId
-    ? ALLOWED
-    : refuse("wrong_org", `${operation} targets a project owned by another organisation`);
+  // A token's own record is the token's to read: a person has none.
+  operation === "scopedToken.getSelf"
+    ? refuse("wrong_org", "a person is not a scoped token and has no record of their own to read")
+    : target.orgId === undefined || target.orgId === principal.orgId
+      ? ALLOWED
+      : refuse("wrong_org", `${operation} targets a project owned by another organisation`);
+
+/** A scoped token: state first, then the table, then the grant (S-01). */
+const authorizeScoped = (
+  principal: Extract<Principal, { kind: "scoped" }>,
+  operation: Operation,
+  target: AuthorizationTarget,
+): Authorization => {
+  if (target.scopedTokenState === "revoked") {
+    return refuse("token_revoked", `the token is revoked and may not ${operation}`);
+  }
+  if (target.scopedTokenState === "expired") {
+    return refuse("token_expired", `the token has expired and may not ${operation}`);
+  }
+  if (target.scopedTokenState !== "live") {
+    return refuse(
+      "scoped_out_of_scope",
+      `the token's state is unresolved; it may not ${operation}`,
+    );
+  }
+  const access = SCOPED_ACCESS_BY_ROLE[principal.role][operation];
+  if (access === "forbidden") {
+    return refuse("scoped_forbidden_operation", `a ${principal.role} token may not ${operation}`);
+  }
+  if (access === "own_record") return ALLOWED;
+  if (target.orgId !== undefined && target.orgId !== principal.orgId) {
+    // The same words as an ungranted project's: a refusal says nothing about
+    // whether the project exists or whose it is.
+    return refuse(
+      "scoped_out_of_scope",
+      `the token may only ${operation} within its granted projects`,
+    );
+  }
+  if (access === "granted_project") {
+    if (
+      target.projectId === undefined ||
+      target.grantedProjectIds === undefined ||
+      !target.grantedProjectIds.includes(target.projectId)
+    ) {
+      return refuse(
+        "scoped_out_of_scope",
+        `the token may only ${operation} within its granted projects`,
+      );
+    }
+  }
+  return ALLOWED;
+};
 
 /** Program scoped: the path names no run, so there is none to compare. */
 const authorizeOwnProgram = (
@@ -1056,8 +1285,8 @@ const authorizeOwnProjectLine = (
  * The one place a principal's reach is decided (D-P4-05).
  *
  * Pure and total: same inputs, same answer, no I/O, no clock. A user may do
- * anything within their own organisation; an execution is held to the table
- * above. Refusals are typed, and the API maps every one of them to 403.
+ * anything within their own organisation; an execution is held to the tables
+ * above, and a scoped token to the planner table. Refusals are typed, and the API maps every one of them to 403.
  */
 export const authorize = (
   principal: Principal,
@@ -1065,6 +1294,7 @@ export const authorize = (
   target: AuthorizationTarget,
 ): Authorization => {
   if (principal.kind === "user") return authorizeUser(principal, operation, target);
+  if (principal.kind === "scoped") return authorizeScoped(principal, operation, target);
 
   const access = ACCESS_BY_ROLE[principal.role][operation];
   if (access === "forbidden") {

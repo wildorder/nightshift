@@ -112,6 +112,9 @@ const refuseUser = (principal: Principal, what: string): void => {
   if (principal.kind === "user") {
     throw new HttpError(403, "execution_forbidden_operation", `a user may not ${what}`);
   }
+  if (principal.kind === "scoped") {
+    throw new HttpError(403, "execution_forbidden_operation", `a scoped token may not ${what}`);
+  }
 };
 
 /**

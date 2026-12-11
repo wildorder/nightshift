@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { type LocalControlPlane, startLocalControlPlane } from "@nightshift/api/testing";
-import { createProject, mintId, run, whoami } from "@nightshift/cli";
+import { createProject, mintId, run, runCli, whoami } from "@nightshift/cli";
 import {
   createFetchTransport,
   createHttpStores,
@@ -219,5 +219,61 @@ describe("nightshift id", () => {
     const { operator: op } = here();
     expect(mintId(op.environment, "prog").startsWith("prog_")).toBe(true);
     expect(() => mintId(op.environment, "nonsense")).toThrow();
+  });
+});
+
+describe("nightshift token, against the real handler", () => {
+  it("creates, lists and revokes a token as the signed-in operator", async () => {
+    const { operator: op } = here();
+    await createProject(op.environment, { name: "slice-demo" });
+    const projectId = op.out[0] as string;
+    const cli = async (...argv: string[]): Promise<number> => {
+      op.out.length = 0;
+      op.err.length = 0;
+      return runCli(op.environment, argv);
+    };
+
+    expect(
+      await cli("token", "create", "--name", "agent", "--projects", projectId),
+      op.err.join("\n"),
+    ).toBe(0);
+    expect(op.out).toHaveLength(1);
+    const secret = op.out[0] as string;
+    expect(secret.length).toBeGreaterThan(0);
+    expect(op.err.join("\n")).toContain("will not be shown again");
+
+    expect(await cli("token", "list")).toBe(0);
+    expect(op.out.join("\n")).toContain("agent");
+    expect(op.out.join("\n")).toContain(projectId);
+    expect(op.out.join("\n")).not.toContain(secret);
+    const id = /tok_\w+/.exec(op.out.join("\n"))?.[0] as string;
+
+    expect(await cli("token", "revoke", "agent"), op.err.join("\n")).toBe(0);
+    expect(await cli("token", "list")).toBe(0);
+    expect(op.out.join("\n")).toContain("revoked");
+
+    // A second token, revoked by id.
+    expect(
+      await cli(
+        "token",
+        "create",
+        "--name",
+        "second",
+        "--projects",
+        projectId,
+        "--expires",
+        "never",
+      ),
+    ).toBe(0);
+    expect(await cli("token", "list")).toBe(0);
+    const second = op.out.find((l) => l.startsWith("second")) as string;
+    const secondId = /tok_\w+/.exec(second)?.[0] as string;
+    expect(secondId).not.toBe(id);
+    expect(second).toContain("expires=never");
+    expect(await cli("token", "revoke", secondId), op.err.join("\n")).toBe(0);
+
+    expect(
+      await cli("token", "create", "--name", "bad", "--projects", projectId, "--expires", "soon"),
+    ).not.toBe(0);
   });
 });

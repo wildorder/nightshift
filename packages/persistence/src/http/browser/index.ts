@@ -19,6 +19,11 @@ export {
   type HttpExecutionTokenMinterOptions,
 } from "../execution-tokens.js";
 export { routes } from "../routes.js";
+export {
+  createHttpScopedTokens,
+  type HttpScopedTokensOptions,
+  type ScopedTokensClient,
+} from "../scoped-tokens.js";
 export { createHttpStores, type HttpStoresOptions } from "../stores.js";
 export {
   type ControlPlaneRequest,

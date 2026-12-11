@@ -40,11 +40,14 @@ import type {
   ExecutionTokenClaims,
   ProgramContract,
   Run,
+  ScopedToken,
+  ScopedTokenClaims,
 } from "@nightshift/contracts";
 import {
   EXECUTION_TOKEN_AUDIENCE,
   ExecutionTokenClaimsSchema,
   MAX_EXECUTION_TOKEN_SECONDS,
+  ScopedTokenClaimsSchema,
 } from "@nightshift/contracts";
 import { ENGINE_TOKEN_SECONDS } from "@nightshift/core";
 import { compactToken, EXECUTION_TOKEN_HEADER, signingInputFor } from "./jwt.js";
@@ -214,17 +217,49 @@ export const mintExecutionToken = async (
   return signClaims(signer, claims);
 };
 
+/** The compact JWT for a claim set: the one signing path both token kinds share. */
+const signCompact = async (signer: ExecutionTokenSigner, claims: unknown): Promise<string> => {
+  const { signingInput, prefix } = signingInputFor(EXECUTION_TOKEN_HEADER, claims);
+  return compactToken(prefix, await signer.sign(signingInput));
+};
+
 const signClaims = async <C extends ExecutionTokenClaims>(
   signer: ExecutionTokenSigner,
   claims: C,
-): Promise<{ readonly token: string; readonly claims: C; readonly expiresAt: string }> => {
-  const { signingInput, prefix } = signingInputFor(EXECUTION_TOKEN_HEADER, claims);
-  const signature = await signer.sign(signingInput);
-  return {
-    token: compactToken(prefix, signature),
-    claims,
-    expiresAt: new Date(claims.exp * 1000).toISOString(),
-  };
+): Promise<{ readonly token: string; readonly claims: C; readonly expiresAt: string }> => ({
+  token: await signCompact(signer, claims),
+  claims,
+  expiresAt: new Date(claims.exp * 1000).toISOString(),
+});
+
+export interface MintScopedTokenInput {
+  /** The stored record the token stands for; its `expiresAt` is the authority for `exp`. */
+  readonly record: ScopedToken;
+  readonly issuer: string;
+  /** Milliseconds since the epoch. */
+  readonly now: number;
+}
+
+/**
+ * A scoped token (S-01). The claims name the token and its org and nothing of
+ * its reach: projects, role and name live in the record, which is read on every
+ * request. `exp` mirrors the record's `expiresAt` and is absent for "never".
+ * Nothing stores or logs the result.
+ */
+export const mintScopedToken = async (
+  signer: ExecutionTokenSigner,
+  input: MintScopedTokenInput,
+): Promise<{ readonly token: string; readonly claims: ScopedTokenClaims }> => {
+  const { record, issuer, now } = input;
+  const claims = ScopedTokenClaimsSchema.parse({
+    iss: issuer,
+    sub: record.tokenId,
+    aud: EXECUTION_TOKEN_AUDIENCE,
+    nightshift: { kind: "scoped", tokenId: record.tokenId, orgId: record.orgId },
+    iat: Math.floor(now / 1000),
+    ...(record.expiresAt === null ? {} : { exp: Math.floor(Date.parse(record.expiresAt) / 1000) }),
+  } satisfies ScopedTokenClaims);
+  return { token: await signCompact(signer, claims), claims };
 };
 
 export interface MintEngineTokenInput {

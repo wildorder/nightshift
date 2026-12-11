@@ -2,12 +2,13 @@
  * Who can be calling the control plane, and what a Nightshift-issued execution
  * token says (P4 §4.1, §4.3; D-P4-01, D-P4-03).
  *
- * Two kinds and no more. A **user** is a Cognito token — a human through the
+ * Three kinds and no more. A **user** is a Cognito token — a human through the
  * interactive client, or a machine through the client-credentials grant. An
  * **execution** is a token Nightshift minted for one agent on one node of one
  * run. Naming the two is the whole point: P2 conflated "who is calling
  * Nightshift" with "what a running agent may do", and a single untyped claim bag
- * is what let that happen.
+ * is what let that happen. A **scoped** token (S-01) is a third thing: neither a
+ * person nor an agent, issued by a person for chosen projects.
  *
  * The authorizer produces a `Principal`; `authorize` in `@nightshift/core`
  * consumes it; the handler threads it and verifies nothing. No JWT library
@@ -26,6 +27,7 @@ import {
   ProgramIdSchema,
   ProjectIdSchema,
   RunIdSchema,
+  ScopedTokenIdSchema,
 } from "../ids.js";
 import { UserIdSchema } from "./user.js";
 
@@ -89,9 +91,32 @@ export const ExecutionPrincipalSchema = z.strictObject({
 });
 export type ExecutionPrincipal = z.infer<typeof ExecutionPrincipalSchema>;
 
+/**
+ * What a scoped token may be (S-01; D-01: a planner reads everything its
+ * projects record, writes plan versions and marks a draft ready, and does
+ * nothing else). One member on purpose: adding one is a deliberate edit, made
+ * together with the `authorize` table that says what it reaches.
+ */
+export const ScopedTokenRoleSchema = z.enum(["planner"]);
+export type ScopedTokenRole = z.infer<typeof ScopedTokenRoleSchema>;
+
+/**
+ * A scoped token's caller (S-01). A member of `PrincipalSchema`. Its projects are not here: the stored
+ * record says what a token reaches and is read on every request.
+ */
+export const ScopedPrincipalSchema = z.strictObject({
+  kind: z.literal("scoped"),
+  tokenId: ScopedTokenIdSchema,
+  orgId: OrgIdSchema,
+  name: z.string().min(1),
+  role: ScopedTokenRoleSchema,
+});
+export type ScopedPrincipal = z.infer<typeof ScopedPrincipalSchema>;
+
 export const PrincipalSchema = z.discriminatedUnion("kind", [
   UserPrincipalSchema,
   ExecutionPrincipalSchema,
+  ScopedPrincipalSchema,
 ]);
 export type Principal = z.infer<typeof PrincipalSchema>;
 
@@ -127,6 +152,29 @@ export const ExecutionTokenClaimsSchema = z.strictObject({
   exp: z.int().min(0),
 });
 export type ExecutionTokenClaims = z.infer<typeof ExecutionTokenClaimsSchema>;
+
+/**
+ * The claims of a scoped token (S-01). `nightshift.kind` is the discriminator
+ * the verifier routes on: an execution token's is `execution`.
+ *
+ * Projects, role and name are deliberately absent: the stored record alone says
+ * what a token reaches, so revoking or narrowing it needs no reissue. `exp` is
+ * absent for a never-expiring token (D-02). Strict, as the execution claims are.
+ */
+export const ScopedTokenClaimsSchema = z.strictObject({
+  iss: z.string().min(1),
+  /** The token's id; the same value as `nightshift.tokenId`. */
+  sub: ScopedTokenIdSchema,
+  aud: z.literal(EXECUTION_TOKEN_AUDIENCE),
+  nightshift: z.strictObject({
+    kind: z.literal("scoped"),
+    tokenId: ScopedTokenIdSchema,
+    orgId: OrgIdSchema,
+  }),
+  iat: z.int().min(0),
+  exp: z.int().min(0).optional(),
+});
+export type ScopedTokenClaims = z.infer<typeof ScopedTokenClaimsSchema>;
 
 /**
  * The ceiling on an execution token's life (D-P4-03). The actual expiry is

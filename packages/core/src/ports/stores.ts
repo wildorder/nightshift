@@ -38,6 +38,7 @@ import type {
   ExecutionNode,
   ExecutionNodeId,
   GateHealth,
+  IsoTimestamp,
   JobContract,
   JobContractId,
   LineRecord,
@@ -63,6 +64,8 @@ import type {
   Run,
   RunFeedback,
   RunId,
+  ScopedToken,
+  ScopedTokenId,
   User,
   UserId,
   Verification,
@@ -605,6 +608,27 @@ export interface ProjectStores {
 }
 
 /**
+ * An org's scoped tokens (strand S-01): the stored record of what a token
+ * reaches, read on every request. The secret is never part of the record.
+ *
+ * `put` is create-only: it rejects a record whose (org, tokenId) already exists,
+ * so a put can never overwrite a revocation. The only change to a stored token
+ * is `revoke`.
+ */
+export interface ScopedTokenStore {
+  put(record: ScopedToken): Promise<void>;
+  /** Undefined when absent, and when the token belongs to another org. */
+  get(orgId: OrgId, tokenId: ScopedTokenId): Promise<ScopedToken | undefined>;
+  /** Every token of the org, revoked ones included. */
+  listByOrg(orgId: OrgId): Promise<readonly ScopedToken[]>;
+  /**
+   * Sets `revokedAt`; idempotent, a second call keeps the first instant. Returns
+   * the record, or undefined when absent.
+   */
+  revoke(orgId: OrgId, tokenId: ScopedTokenId, at: IsoTimestamp): Promise<ScopedToken | undefined>;
+}
+
+/**
  * Principals and their organisations (T2, D-P2-17).
  *
  * Above every project, so kept apart from {@link ProjectStores}. An adapter that
@@ -618,6 +642,8 @@ export interface IdentityStores {
   readonly credentials: CredentialsStore;
   /** P10 (D-P10-19): what the org's remote runs have spent this month. */
   readonly computeLedger: ComputeLedgerStore;
+  /** S-01: an org's scoped tokens, in the org's partition. */
+  readonly scopedTokens: ScopedTokenStore;
 }
 
 /**

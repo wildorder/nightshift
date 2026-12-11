@@ -39,6 +39,8 @@ export const RoutingDecisionIdSchema = rawId("route").brand<"RoutingDecisionId">
 export const ArtifactIdSchema = rawId("art").brand<"ArtifactId">();
 export const EventIdSchema = rawId("evt").brand<"EventId">();
 export const MeasurementSummaryIdSchema = rawId("meas").brand<"MeasurementSummaryId">();
+/** A scoped token's id (S-01): the stored record's key, and the `sub` of its claims. */
+export const ScopedTokenIdSchema = rawId("tok").brand<"ScopedTokenId">();
 export const CompletionHistoryIdSchema = rawId("comp").brand<"CompletionHistoryId">();
 
 export type OrgId = z.infer<typeof OrgIdSchema>;
@@ -56,6 +58,7 @@ export type RoutingDecisionId = z.infer<typeof RoutingDecisionIdSchema>;
 export type ArtifactId = z.infer<typeof ArtifactIdSchema>;
 export type EventId = z.infer<typeof EventIdSchema>;
 export type MeasurementSummaryId = z.infer<typeof MeasurementSummaryIdSchema>;
+export type ScopedTokenId = z.infer<typeof ScopedTokenIdSchema>;
 export type CompletionHistoryId = z.infer<typeof CompletionHistoryIdSchema>;
 
 /**
@@ -79,6 +82,7 @@ export const ID_SCHEMAS = {
   evt: EventIdSchema,
   meas: MeasurementSummaryIdSchema,
   comp: CompletionHistoryIdSchema,
+  tok: ScopedTokenIdSchema,
 } as const;
 
 export type IdPrefix = keyof typeof ID_SCHEMAS;

@@ -16,6 +16,13 @@ const alice = PrincipalSchema.parse({
   orgId: "org_01HF7YAT00GGGGGGGGGGGGGGGG",
 });
 const bob = PrincipalSchema.parse({ ...alice, userId: "bob" });
+const diver = PrincipalSchema.parse({
+  kind: "scoped",
+  tokenId: "tok_00000000000000000000000001",
+  orgId: "org_01HF7YAT00GGGGGGGGGGGGGGGG",
+  name: "deep-diver",
+  role: "planner",
+});
 
 const decision = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -46,7 +53,24 @@ describe("parseContract", () => {
   });
 });
 
+describe("principalLabel", () => {
+  it("marks a scoped principal as a token and leaves a user as it was", () => {
+    expect(principalLabel(diver)).toBe("deep-diver (token)");
+    expect(principalLabel(alice)).toBe("alice");
+  });
+});
+
 describe("decisionAnswers", () => {
+  it("attributes an answer by a scoped principal with the token label", () => {
+    const latest = contractAt({ decisions: [decision("D-01", { answer: "a" })] });
+    const versions = [
+      version(1),
+      version(2, { author: diver, act: { kind: "answer", decisionId: "D-01", answer: "a" } }),
+    ];
+    const [one] = decisionAnswers(latest, versions, new Map());
+    expect(principalLabel(one?.source?.by ?? alice)).toBe("deep-diver (token)");
+  });
+
   it("attributes an answer to the newest answer act", () => {
     const latest = contractAt({ decisions: [decision("D-01", { answer: "a" })] });
     const versions = [

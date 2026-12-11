@@ -141,11 +141,11 @@ const prerequisiteIdFrom = (params: PathParams): string => {
  */
 const assertCheckSite = (principal: Principal, body: PrerequisiteCheckBody): void => {
   if (body.where !== "machine") {
-    if (principal.kind === "execution") {
+    if (principal.kind !== "user") {
       throw new HttpError(
         403,
         "execution_forbidden_operation",
-        "a laptop check is the preflight's; an execution records a check only as where: machine",
+        "a laptop check is the preflight's; an execution or a token records a check only as where: machine",
       );
     }
     return;

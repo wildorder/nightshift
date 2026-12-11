@@ -28,7 +28,7 @@
 import { PrincipalSchema } from "@nightshift/contracts";
 import type { Clock, GitHubAppClient, NightshiftStores } from "@nightshift/core";
 import type { RequestPrincipal } from "../auth/principal.js";
-import { UserTokenLikeSchema } from "../auth/principal.js";
+import { ScopedTokenLikeSchema, UserTokenLikeSchema } from "../auth/principal.js";
 import { createLocalEnvelope, generateMasterKey } from "../envelope.js";
 import type { ApiDeps, Dispatcher } from "../http.js";
 import { ephemeralKeys } from "../local/credentials.js";
@@ -71,7 +71,9 @@ const parseTestPrincipal = (encoded: string): RequestPrincipal | undefined => {
     return undefined;
   }
   const execution = PrincipalSchema.safeParse(parsed);
-  if (execution.success && execution.data.kind !== "user") return execution.data;
+  if (execution.success && execution.data.kind === "execution") return execution.data;
+  const scoped = ScopedTokenLikeSchema.safeParse(parsed);
+  if (scoped.success) return scoped.data;
   const user = UserTokenLikeSchema.safeParse(parsed);
   if (!user.success) return undefined;
   const { userId, activeOrg } = user.data;

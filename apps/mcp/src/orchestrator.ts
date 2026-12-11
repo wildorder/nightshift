@@ -31,6 +31,7 @@ import type {
   Repair,
   RouteChoice,
   Run,
+  RunId,
 } from "@nightshift/contracts";
 import {
   type Effort,
@@ -43,6 +44,7 @@ import {
   ProgramIdSchema,
   ProjectIdSchema,
   RepairCauseSchema,
+  RunIdSchema,
   StrandIdSchema,
   type Testability,
 } from "@nightshift/contracts";
@@ -57,6 +59,7 @@ import {
   nowIso,
   type ProjectStores,
   pendingCount,
+  type RunScope,
   STEP_TIMED_OUT_EXIT_CODE,
   type StepAdjustments,
   type StrandBrief,
@@ -238,6 +241,54 @@ const requireAttached = (state: OrchestratorSession) => {
     );
   }
   return attached;
+};
+
+/**
+ * Which run a read tool looks at when this server is not attached (S-02).
+ *
+ * `run.attach` writes: an agent, the run, the root node, events. A scoped token
+ * (role `planner`) may make none of those and must not be granted them. So the
+ * three read tools (`program.get`, `program.status`, `run.activity`) also take
+ * the ids themselves and, when nothing is attached, read exactly that run with
+ * reads alone. Nothing is bound: `state.current` stays unset, so no write path
+ * opens and `run.attach` still works afterwards. Which ids may be read is the
+ * plane's answer (`authorize`), never this server's. An attached server ignores
+ * the ids and answers for its own run, exactly as before.
+ */
+const OBSERVE_INPUT = {
+  projectId: z.string().min(1).optional(),
+  programId: z.string().min(1).optional(),
+  runId: z.string().min(1).optional(),
+};
+
+interface ObserveInput {
+  readonly projectId?: string | undefined;
+  readonly programId?: string | undefined;
+  readonly runId?: string | undefined;
+}
+
+const observedScope = (
+  input: ObserveInput,
+  needRun: boolean,
+): { projectId: ProjectId; programId: ProgramId; runId?: RunId } => {
+  if (
+    input.projectId === undefined ||
+    input.programId === undefined ||
+    (needRun && input.runId === undefined)
+  ) {
+    throw new ToolRefusal(
+      "not_attached",
+      "this server is not bound to a run. Call run.start with a program contract, or run.attach " +
+        "to join the run `nightshift run` created; or, to only read, pass projectId, programId" +
+        (needRun ? " and runId" : "") +
+        ".",
+    );
+  }
+  return {
+    projectId: ProjectIdSchema.parse(input.projectId),
+    programId: ProgramIdSchema.parse(input.programId),
+    ...(input.runId === undefined ? {} : { runId: RunIdSchema.parse(input.runId) }),
+  };
 };
 
 export const jobWaitCap = (env: OrchestratorDeps["env"]): number => {
@@ -1131,10 +1182,18 @@ export const registerOrchestratorTools = (server: McpServer, deps: OrchestratorD
       title: "Read the Program Contract",
       description:
         "The contract as the control plane stores it — which is the authority, not the file.",
-      inputSchema: {},
+      inputSchema: OBSERVE_INPUT,
     },
-    async () =>
+    async (input) =>
       guarded(async () => {
+        if (state.current === undefined) {
+          const { projectId, programId } = observedScope(input, false);
+          const program = await state.runtime.stores.programContracts.get(projectId, programId);
+          if (program === undefined) {
+            throw new ToolRefusal("not_found", `program ${programId} is not in the control plane`);
+          }
+          return ok(`Program ${programId}: ${program.objective}`, { program });
+        }
         const attached = requireAttached(state);
         return ok(
           `Program ${attached.session.scope.programId}: ${attached.session.program.objective}`,
@@ -1149,14 +1208,24 @@ export const registerOrchestratorTools = (server: McpServer, deps: OrchestratorD
       title: "The run's current state",
       description:
         "The run, its nodes, the latest checkpoint, and how far event numbering trails durability.",
-      inputSchema: {},
+      inputSchema: OBSERVE_INPUT,
     },
-    async () =>
+    async (input) =>
       guarded(async () => {
-        const attached = requireAttached(state);
+        // Unattached: the run the ids name, by reads alone (see OBSERVE_INPUT).
+        const attached = state.current;
         const { stores } = state.runtime;
-        const scope = attached.session.scope;
+        const scope: RunScope =
+          attached === undefined
+            ? (() => {
+                const named = observedScope(input, true);
+                return { ...named, runId: named.runId as RunId };
+              })()
+            : attached.session.scope;
         const run = await stores.runs.get(scope, scope.runId);
+        if (run === undefined && attached === undefined) {
+          throw new ToolRefusal("not_found", `run ${scope.runId} does not exist`);
+        }
         const nodes = await stores.executionNodes.listByRun(scope);
         const checkpoints = await stores.checkpoints.listByRun(scope);
         const events = await stores.events.listByRun(scope);
@@ -1172,7 +1241,7 @@ export const registerOrchestratorTools = (server: McpServer, deps: OrchestratorD
             // What the engine holds (D-P6-09): what is running, what waits for a
             // slot and in which order, what the merge queue is on, and how much
             // wall clock is left.
-            engine: attached.engine.snapshot(),
+            engine: attached?.engine.snapshot() ?? null,
             tree: renderTree(nodes.items),
             latestCheckpoint: latest ?? null,
             highestSequence: highestSequence(events.items) ?? null,
@@ -1425,14 +1494,23 @@ export const registerOrchestratorTools = (server: McpServer, deps: OrchestratorD
         "strand and job: delegations, their own progress notes and decisions, verification, " +
         "landings, failures, and a tool-call count as a heartbeat. job.wait already returns what " +
         "happened since the last call; this replays the last `limit` lines of the whole run.",
-      inputSchema: { limit: z.number().int().min(1).max(500).optional() },
+      inputSchema: { limit: z.number().int().min(1).max(500).optional(), ...OBSERVE_INPUT },
     },
-    async ({ limit }) =>
+    async ({ limit, ...input }) =>
       guarded(async () => {
-        const attached = requireAttached(state);
-        const lines = renderActivity(
-          await feedFor(attached, state.runtime.stores).all(limit ?? 100),
-        );
+        const attached = state.current;
+        const { stores } = state.runtime;
+        let feed: ActivityFeed;
+        if (attached === undefined) {
+          const named = observedScope(input, true);
+          const scope: RunScope = { ...named, runId: named.runId as RunId };
+          // The run itself first: a refusal or a missing run is said, not read as "nothing happened".
+          if ((await stores.runs.get(scope, scope.runId)) === undefined) {
+            throw new ToolRefusal("not_found", `run ${scope.runId} does not exist`);
+          }
+          feed = createActivityFeed(stores, scope);
+        } else feed = feedFor(attached, stores);
+        const lines = renderActivity(await feed.all(limit ?? 100));
         return ok(lines.length === 0 ? "Nothing has happened yet." : lines.join("\n"), {
           activity: lines,
         });

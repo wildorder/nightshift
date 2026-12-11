@@ -74,16 +74,18 @@ import {
 import { claudeTranscriptSource, createClaudeHarness } from "@nightshift/harness-claude";
 import { codexTranscriptSource, createCodexHarness } from "@nightshift/harness-codex";
 import {
+  API_ENDPOINT_ENV,
+  API_TOKEN_ENV,
+  API_TOKEN_FILE_ENV,
   createFetchTransport,
   createHttpArtifactBodyStore,
   createHttpExecutionTokenMinter,
   createHttpPlanning,
   createHttpStores,
   createLocalPaths,
-  createTokenProvider,
   type PlanningClient,
   redactFromNowOn,
-  requireProfile,
+  resolveSession,
   routes,
   send,
   staticTokenProvider,
@@ -239,16 +241,7 @@ const everyPage = async <T>(
  * else.
  */
 export const HARNESS_MODULE_ENV = "NIGHTSHIFT_HARNESS_MODULE";
-/** An API endpoint and a token, for a session that has not run `nightshift login`. */
-export const API_ENDPOINT_ENV = "NIGHTSHIFT_API_ENDPOINT";
-export const API_TOKEN_ENV = "NIGHTSHIFT_API_TOKEN";
-/**
- * P10 (D-P10-20): a file holding the current token, read on every request,
- * rewritten by whoever renews it. On a machine the runner keeps the engine's
- * token here, on tmpfs, readable by `engine` alone, and the orchestrator-role
- * server it launches follows every renewal without a restart.
- */
-export const API_TOKEN_FILE_ENV = "NIGHTSHIFT_API_TOKEN_FILE";
+export { API_ENDPOINT_ENV, API_TOKEN_ENV, API_TOKEN_FILE_ENV };
 /**
  * P10 (D-P10-22, A-60): set by the runner on the orchestrator-role server it
  * launches and nowhere else. Its value is the dispatch's base: the program
@@ -399,32 +392,10 @@ const createWorkerTransport = (env: Env): { transport: Transport; endpoint: stri
 const createOrchestratorTransport = async (
   env: Env,
 ): Promise<{ transport: Transport; endpoint: string }> => {
-  const endpoint = env[API_ENDPOINT_ENV];
-  const token = env[API_TOKEN_ENV];
-  const tokenFile = env[API_TOKEN_FILE_ENV];
-  if (endpoint !== undefined && endpoint !== "" && tokenFile !== undefined && tokenFile !== "") {
-    return {
-      endpoint,
-      transport: createFetchTransport({
-        endpoint,
-        tokens: { idToken: async () => (await readFile(tokenFile, "utf8")).trim() },
-      }),
-    };
-  }
-  if (endpoint !== undefined && endpoint !== "" && token !== undefined && token !== "") {
-    return {
-      endpoint,
-      transport: createFetchTransport({ endpoint, tokens: staticTokenProvider(token) }),
-    };
-  }
-
-  const profile = await requireProfile({ env });
+  const session = await resolveSession({ paths: { env } });
   return {
-    endpoint: profile.apiEndpoint,
-    transport: createFetchTransport({
-      endpoint: profile.apiEndpoint,
-      tokens: createTokenProvider({ profile, paths: { env } }),
-    }),
+    endpoint: session.endpoint,
+    transport: createFetchTransport({ endpoint: session.endpoint, tokens: session.tokens }),
   };
 };
 

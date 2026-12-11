@@ -39,7 +39,11 @@ export const parseContract = (text: string): ParsedContract => {
 
 /** A short name for whoever is recorded as an author or actor. */
 export const principalLabel = (principal: Principal): string =>
-  principal.kind === "user" ? principal.userId : principal.kind;
+  principal.kind === "user"
+    ? principal.userId
+    : principal.kind === "scoped"
+      ? `${principal.name} (token)`
+      : principal.kind;
 
 export type AnswerSource =
   /** An `answer` act on a version. */

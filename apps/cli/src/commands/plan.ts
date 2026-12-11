@@ -12,6 +12,7 @@
 
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { PlanDraftVersion } from "@nightshift/contracts";
 import {
   mergeProgramFiles,
   type NightshiftConfig,
@@ -42,6 +43,7 @@ import {
 } from "@nightshift/persistence/http";
 import type { CliEnvironment } from "../environment.js";
 import { UsageError } from "../failures.js";
+import { studioPlanUrlFor } from "../hostnames.js";
 import {
   CONTRACT_FILE,
   CONVERSATION_FILE,
@@ -65,6 +67,8 @@ export interface PlanOptions {
   readonly dir?: string;
   readonly version?: number;
   readonly basedOn?: number;
+  /** `plan ready` only. */
+  readonly note?: string;
 }
 
 export interface PlanCheckResult {
@@ -368,8 +372,75 @@ const readMarker = async (directory: string): Promise<number | undefined> => {
 const planningOf = (session: Session): PlanningClient =>
   createHttpPlanning({ transport: session.transport });
 
-const principalOf = (author: { readonly kind: string; readonly id?: string }): string =>
-  author.id === undefined ? author.kind : `${author.kind} ${author.id}`;
+const principalOf = (author: {
+  readonly kind: string;
+  readonly id?: string;
+  readonly name?: string;
+}): string => {
+  const label = author.kind === "scoped" ? author.name : author.id;
+  return label === undefined ? author.kind : `${author.kind} ${label}`;
+};
+
+/** The Studio page of a program's plan, said only when the endpoint is a hosted stage's. */
+const printStudio = (environment: CliEnvironment, session: Session, scope: ProgramScope): void => {
+  if (session.hostedStage === undefined) return;
+  environment.out(`  studio  ${studioPlanUrlFor(session.hostedStage, scope)}`);
+};
+
+/** Why `ratify`/`run` will not ratify a scoped token's version without being told which one was read. */
+const refuseScoped = (
+  environment: CliEnvironment,
+  program: string,
+  version: PlanDraftVersion,
+  command: "run" | "plan ratify",
+): void => {
+  const name = version.author.kind === "scoped" ? version.author.name : "";
+  environment.err(
+    `version ${version.version} of \`${program}\` was written by the token \`${name}\` at ${version.createdAt}, not by a person. Nothing was written and nothing was ratified.`,
+  );
+  environment.err(
+    `Read it, then approve exactly that version: \`nightshift ${command} ${program} --version ${version.version}\``,
+  );
+};
+
+/**
+ * Ratifies version `target` by its hash, saying legibly when the plane answers
+ * `not_latest_version` (a newer version was written since). `undefined` then.
+ */
+const ratifyTarget = async (
+  environment: CliEnvironment,
+  planning: PlanningClient,
+  scope: ProgramScope,
+  program: string,
+  target: Awaited<ReturnType<PlanningClient["getVersion"]>> & object,
+  latestVersion: number,
+): Promise<ProgramContract | undefined> => {
+  const planHashOf = target.version.planHash;
+  if (!target.check.ready || planHashOf === undefined) {
+    printReasons(
+      environment,
+      target.check.ready ? { reasons: [{ message: "the contract does not parse" }] } : target.check,
+    );
+    environment.err(
+      "Nothing was ratified. Fix the plan, put a new version and run `nightshift plan check` again.",
+    );
+    return undefined;
+  }
+  try {
+    return await planning.ratifyVersion(scope, planHashOf);
+  } catch (error) {
+    if (error instanceof PlanDraftError && /not_latest_version/.test(error.message)) {
+      environment.err(
+        `version ${target.version.version} of \`${program}\` is not the latest: the plane holds version ${latestVersion}. Nothing was ratified.`,
+      );
+      environment.err(
+        `Read version ${latestVersion} (\`nightshift plan show ${program} --version ${latestVersion}\`) and approve that one.`,
+      );
+      return undefined;
+    }
+    throw error;
+  }
+};
 
 const actOf = (act: { readonly kind: string; readonly decisionId?: string }): string =>
   act.kind === "answer" ? `answer ${act.decisionId}` : act.kind;
@@ -443,6 +514,7 @@ export const planPut = async (
       ? "check READY"
       : `check NOT READY: ${written.check.reasons.length} reasons`,
   );
+  printStudio(environment, session, scope);
   return 0;
 };
 
@@ -469,6 +541,7 @@ export const planShow = async (
   environment.out(`  at      ${version.createdAt}`);
   environment.out(`  plan    ${version.planHash ?? "(the contract does not parse)"}`);
   environment.out(`  state   ${draft.state}`);
+  printStudio(environment, session, scope);
   for (const act of draft.acts) {
     environment.out(
       `  act     ${act.kind} version ${act.version} by ${principalOf(act.by)} at ${act.at}${act.note === undefined ? "" : `: ${act.note}`}`,
@@ -622,12 +695,39 @@ export const ratifyPlan = async (
 export const ratifyVersionOf = async (
   environment: CliEnvironment,
   session: Session,
-  source: Pick<ProgramSource, "scope" | "directory" | "contract" | "planText" | "conversationText">,
+  source: Pick<
+    ProgramSource,
+    "id" | "scope" | "directory" | "contract" | "planText" | "conversationText"
+  >,
+  options: { readonly version?: number } = {},
 ): Promise<ProgramContract | undefined> => {
   const planning = planningOf(session);
+  // The latest version the plane holds, read before anything is written: the
+  // version a token may have written is judged here, never the one this writes.
   let latest = await planning.getVersion(source.scope);
   if (latest === undefined)
     throw new UsageError(`the plane has no draft of \`${source.directory}\``);
+  const heldLatest = latest.version;
+  if (options.version === undefined && heldLatest.author.kind === "scoped") {
+    refuseScoped(environment, source.id, heldLatest, "run");
+    return undefined;
+  }
+  if (options.version !== undefined && options.version !== heldLatest.version) {
+    const named = await planning.getVersion(source.scope, options.version);
+    if (named === undefined) {
+      throw new UsageError(`the plane has no version ${options.version} of \`${source.id}\``);
+    }
+    const ratified = await ratifyTarget(
+      environment,
+      planning,
+      source.scope,
+      source.id,
+      named,
+      heldLatest.version,
+    );
+    if (ratified !== undefined) printRatified(environment, source.directory, ratified);
+    return ratified;
+  }
   const running = planHash(source.contract, source.planText, sha256Hex).hash;
   if (latest.version.planHash !== undefined && latest.version.planHash !== running) {
     const written = await planning.putVersion(
@@ -644,22 +744,24 @@ export const ratifyVersionOf = async (
     environment.out(
       `put version ${written.version.version} of ${source.directory}: the plane's latest with this repository's nightshift.config.json under it`,
     );
-    latest = await planning.getVersion(source.scope);
+    // Exactly the version this call wrote, never an unversioned latest: a token
+    // version written since must meet the plane's `not_latest_version`, not be
+    // ratified because it happens to be latest.
+    latest = await planning.getVersion(source.scope, written.version.version);
     if (latest === undefined)
-      throw new UsageError(`the plane has no draft of \`${source.directory}\``);
+      throw new UsageError(
+        `the plane has no version ${written.version.version} of \`${source.directory}\``,
+      );
   }
-  if (!latest.check.ready || latest.version.planHash === undefined) {
-    printReasons(
-      environment,
-      latest.check.ready ? { reasons: [{ message: "the contract does not parse" }] } : latest.check,
-    );
-    environment.err(
-      "Nothing was ratified. Fix the plan, put a new version and run `nightshift plan check` again.",
-    );
-    return undefined;
-  }
-  const ratified = await planning.ratifyVersion(source.scope, latest.version.planHash);
-  printRatified(environment, source.directory, ratified);
+  const ratified = await ratifyTarget(
+    environment,
+    planning,
+    source.scope,
+    source.id,
+    latest,
+    latest.version.version,
+  );
+  if (ratified !== undefined) printRatified(environment, source.directory, ratified);
   return ratified;
 };
 
@@ -675,17 +777,51 @@ export const planRatify = async (
   if (latest === undefined) {
     throw new UsageError(`the plane has no draft of \`${options.id}\``);
   }
-  if (!latest.check.ready || latest.version.planHash === undefined) {
-    printReasons(
-      environment,
-      latest.check.ready ? { reasons: [{ message: "the contract does not parse" }] } : latest.check,
-    );
-    environment.err(
-      "Nothing was ratified. Fix the plan, put a new version and run `nightshift plan check` again.",
-    );
-    return 1;
+  let target = latest;
+  if (options.version === undefined) {
+    if (latest.version.author.kind === "scoped") {
+      refuseScoped(environment, options.id, latest.version, "plan ratify");
+      return 1;
+    }
+  } else if (options.version !== latest.version.version) {
+    const named = await planning.getVersion(scope, options.version);
+    if (named === undefined) {
+      throw new UsageError(`the plane has no version ${options.version} of \`${options.id}\``);
+    }
+    target = named;
   }
-  const ratified = await planning.ratifyVersion(scope, latest.version.planHash);
-  printRatified(environment, `${options.id} version ${latest.version.version}`, ratified);
+  const ratified = await ratifyTarget(
+    environment,
+    planning,
+    scope,
+    options.id,
+    target,
+    latest.version.version,
+  );
+  if (ratified === undefined) return 1;
+  printRatified(environment, `${options.id} version ${target.version.version}`, ratified);
+  return 0;
+};
+
+/** Marks a version of the draft ready for its owner: the end of a token's work on a plan. */
+export const planReady = async (
+  environment: CliEnvironment,
+  options: PlanOptions,
+): Promise<number> => {
+  const session = await openSession(environment);
+  const scope = await resolveScope(environment, session, options);
+  const planning = planningOf(session);
+  const found = await planning.getVersion(scope, options.version);
+  if (found === undefined) {
+    throw new UsageError(
+      options.version === undefined
+        ? `the plane has no draft of \`${options.id}\``
+        : `the plane has no version ${options.version} of \`${options.id}\``,
+    );
+  }
+  const draft = await planning.markAwaitingOwner(scope, found.version.version, options.note);
+  environment.out(`${options.id} version ${found.version.version} is ready for the owner`);
+  environment.out(`  state   ${draft.state}`);
+  printStudio(environment, session, scope);
   return 0;
 };

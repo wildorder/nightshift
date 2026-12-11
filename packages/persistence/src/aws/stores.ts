@@ -39,6 +39,7 @@ import {
   RunFeedbackSchema,
   type RunId,
   RunSchema,
+  ScopedTokenSchema,
   UserSchema,
   VerificationSchema,
   WarmCacheSchema,
@@ -397,6 +398,36 @@ export const createAwsStores = ({
     // Pipkin M1b: the project line.
     lines,
     projectSelfStartedUsage,
+
+    // S-01: a scoped token's record, one row under its org. Create-only; revoke
+    // is the only later write, and it keeps the first revokedAt.
+    scopedTokens: {
+      put: async (record) => {
+        const parsed = ScopedTokenSchema.parse(record);
+        try {
+          await table.put({
+            TableName: tableName,
+            Item: toItem("ScopedToken", keys.scopedToken(parsed.orgId, parsed.tokenId), parsed),
+            ConditionExpression: "attribute_not_exists(#pk)",
+            ExpressionAttributeNames: { "#pk": "PK" },
+          });
+        } catch (error) {
+          if (!isConditionalCheckFailure(error)) throw error;
+          throw new Error(`scoped token ${parsed.tokenId} already exists`);
+        }
+      },
+      get: (orgId, tokenId) => getRecord(ScopedTokenSchema, keys.scopedToken(orgId, tokenId)),
+      listByOrg: (orgId) => listAll(ScopedTokenSchema, inTable(keys.scopedTokenPartition(orgId))),
+      revoke: async (orgId, tokenId, at) => {
+        const key = keys.scopedToken(orgId, tokenId);
+        const current = await getRecord(ScopedTokenSchema, key);
+        if (current === undefined) return undefined;
+        if (current.revokedAt !== undefined) return current;
+        const revoked = { ...current, revokedAt: at };
+        await putRecord("ScopedToken", key, revoked);
+        return revoked;
+      },
+    },
 
     // P10 (D-P10-19): one row per org and month, read to refuse a dispatch.
     computeLedger: {

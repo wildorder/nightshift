@@ -49,6 +49,11 @@ export type FailureCode =
   | "plan_not_ratified"
   | "plan_changed"
   | "control_plane_refused"
+  | "scoped_forbidden_operation"
+  | "scoped_out_of_scope"
+  | "token_revoked"
+  | "token_expired"
+  | "token_not_found"
   | "control_plane_unreachable"
   | "domain_rule"
   | "port_unavailable"
@@ -111,6 +116,63 @@ const asIs =
   (code: FailureCode) =>
   (error: Error): Failure => ({ code, summary: error.message });
 
+const controlPlaneRefused = (error: ControlPlaneError): Failure => ({
+  code: "control_plane_refused",
+  summary: `the control plane answered ${error.status} (${error.code}): ${error.message}`,
+  ...(error.status === 401 || error.status === 403
+    ? { advice: "If this is unexpected, your session may have expired: run `nightshift login`." }
+    : {}),
+});
+
+const NEW_TOKEN = "Ask its owner to issue a new one with `nightshift token create`.";
+
+/**
+ * The refusals a scoped token earns. A token has no login to renew, so none of
+ * these ever points at `nightshift login`: each says what the token may not do
+ * and what the person who owns it does instead.
+ */
+const scopedRefusal = (error: ControlPlaneError): Failure | undefined => {
+  switch (error.code) {
+    case "scoped_forbidden_operation": {
+      const ratification = /\b(planDraft|programContract|program)\.ratify\b/.test(error.message);
+      return {
+        code: "scoped_forbidden_operation",
+        summary: `this token may not do that: only a person may (${error.message})`,
+        advice: ratification
+          ? "A token never ratifies a plan. Its owner approves it by naming the version they read: `nightshift run <program> --version <n>`."
+          : "Its owner, a person, does this themselves.",
+      };
+    }
+    case "scoped_out_of_scope":
+      return {
+        code: "scoped_out_of_scope",
+        summary: `this token may not reach that: it reaches only the projects it was granted (${error.message})`,
+        advice:
+          "Its owner can issue a token for this project with `nightshift token create --name <name> --projects <project>`.",
+      };
+    case "token_revoked":
+      return {
+        code: "token_revoked",
+        summary: `this token has been revoked and may not act (${error.message})`,
+        advice: NEW_TOKEN,
+      };
+    case "token_expired":
+      return {
+        code: "token_expired",
+        summary: `this token has expired and may not act (${error.message})`,
+        advice: NEW_TOKEN,
+      };
+    case "token_not_found":
+      return {
+        code: "token_not_found",
+        summary: `this token has no record and may not act (${error.message})`,
+        advice: NEW_TOKEN,
+      };
+    default:
+      return undefined;
+  }
+};
+
 const TABLE: readonly Entry<unknown>[] = [
   entry(UsageError, (error) => ({
     code: "bad_usage",
@@ -145,13 +207,7 @@ const TABLE: readonly Entry<unknown>[] = [
       "Check the network and that `apiEndpoint` in your profile is right; `nightshift whoami` " +
       "is the cheapest way to retry.",
   })),
-  entry(ControlPlaneError, (error) => ({
-    code: "control_plane_refused",
-    summary: `the control plane answered ${error.status} (${error.code}): ${error.message}`,
-    ...(error.status === 401 || error.status === 403
-      ? { advice: "If this is unexpected, your session may have expired: run `nightshift login`." }
-      : {}),
-  })),
+  entry(ControlPlaneError, (error) => scopedRefusal(error) ?? controlPlaneRefused(error)),
 ];
 
 export const describeFailure = (error: unknown): Failure => {

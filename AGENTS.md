@@ -106,6 +106,12 @@ asks for one to be built by Nightshift, plan it with the plan-program skill
 beside that document and run it with the run-program skill. When the owner asks
 you to build directly, in a coding-agent session, do that.
 
+**As built: scoped tokens.** Every new operation is decided in the scoped
+table (`SCOPED_ACCESS_BY_ROLE` in `packages/core/src/rules/authorize.ts`) as well
+as the execution tables. The table is exhaustive over `Operation`, so a new
+operation that is missing from it does not compile; a token is not a person, so
+an operation that is a person's alone stays out of it.
+
 ### Tech Stack
 
 TypeScript monorepo (npm workspaces), Node.js, AWS CDK v2, MCP, Claude Code as

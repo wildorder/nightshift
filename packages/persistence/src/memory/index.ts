@@ -86,6 +86,8 @@ import {
   RunFeedbackSchema,
   type RunId,
   RunSchema,
+  type ScopedToken,
+  ScopedTokenSchema,
   type User,
   type UserId,
   UserSchema,
@@ -140,6 +142,7 @@ import {
   type RunFeedbackStore,
   type RunScope,
   type RunStore,
+  type ScopedTokenStore,
   type SequenceLedger,
   StaleWriteError,
   type StampOutcome,
@@ -264,6 +267,7 @@ export const createInMemoryStores = (options: InMemoryOptions = {}): InMemorySto
   const credentials = table<OrgCredential>("credentials");
   const projectSecrets = table<ProjectSecret>("projectSecrets");
   const computeLedger = table<OrgComputeUsage>("computeLedger");
+  const scopedTokens = table<ScopedToken>("scopedTokens");
   // Pipkin M1b: the project line, its owner's machine, and the project's self-started spend.
   const lines = table<LineRecord>("lines");
   const selfStartedUsage = table<ProjectSelfStartedUsage>("projectSelfStartedUsage");
@@ -302,6 +306,7 @@ export const createInMemoryStores = (options: InMemoryOptions = {}): InMemorySto
     credentials,
     projectSecrets,
     computeLedger,
+    scopedTokens,
     lines,
     selfStartedUsage,
   ];
@@ -953,6 +958,28 @@ export const createInMemoryStores = (options: InMemoryOptions = {}): InMemorySto
     },
   };
 
+  const scopedTokenStore: ScopedTokenStore = {
+    put: async (record) => {
+      const parsed = ScopedTokenSchema.parse(record);
+      const key = `${orgPrefix(parsed.orgId)}${parsed.tokenId}`;
+      if (scopedTokens.get(key) !== undefined) {
+        throw new Error(`scoped token ${parsed.tokenId} already exists`);
+      }
+      scopedTokens.set(key, parsed);
+    },
+    get: async (orgId, tokenId) => scopedTokens.get(`${orgPrefix(orgId)}${tokenId}`),
+    listByOrg: async (orgId) => scopedTokens.scan(orgPrefix(orgId)),
+    revoke: async (orgId, tokenId, at) => {
+      const key = `${orgPrefix(orgId)}${tokenId}`;
+      const current = scopedTokens.get(key);
+      if (current === undefined) return undefined;
+      if (current.revokedAt !== undefined) return current;
+      const revoked = { ...current, revokedAt: at };
+      scopedTokens.set(key, revoked);
+      return revoked;
+    },
+  };
+
   /** `/` separates key parts and cannot appear in an encoded branch. */
   const lineKey = (projectId: ProjectId, branch: string): string =>
     `${projectPrefix({ projectId })}${encodeURIComponent(branch)}`;
@@ -1029,6 +1056,7 @@ export const createInMemoryStores = (options: InMemoryOptions = {}): InMemorySto
     installationClaims: installationClaimStore,
     credentials: credentialsStore,
     computeLedger: computeLedgerStore,
+    scopedTokens: scopedTokenStore,
     lines: lineStore,
     projectSelfStartedUsage: projectSelfStartedUsageStore,
     sequenceLedger: {

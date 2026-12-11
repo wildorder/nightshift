@@ -103,3 +103,47 @@ describe("what reaches the terminal", () => {
     expect(failureLines(failure).join("\n")).toContain("no id_token");
   });
 });
+
+describe("describing a scoped token's refusals", () => {
+  const refused = (code: string, message: string) =>
+    describeFailure(new ControlPlaneError(403, code, message));
+
+  it("gives each refusal its own code", () => {
+    expect(refused("scoped_forbidden_operation", "a plan token may not run.start").code).toBe(
+      "scoped_forbidden_operation",
+    );
+    expect(refused("scoped_out_of_scope", "x").code).toBe("scoped_out_of_scope");
+    expect(refused("token_revoked", "x").code).toBe("token_revoked");
+    expect(refused("token_expired", "x").code).toBe("token_expired");
+    expect(refused("token_not_found", "x").code).toBe("token_not_found");
+  });
+
+  it("names the owner's alternative", () => {
+    const forbidden = refused("scoped_forbidden_operation", "a plan token may not run.start");
+    expect(forbidden.summary).toContain("only a person");
+    expect(refused("scoped_out_of_scope", "x").advice).toContain("nightshift token create");
+    for (const code of ["token_revoked", "token_expired", "token_not_found"]) {
+      expect(refused(code, "x").advice).toContain("nightshift token create");
+    }
+  });
+
+  it("sends a ratification to the owner's `nightshift run <program> --version <n>`", () => {
+    const failure = refused("scoped_forbidden_operation", "a plan token may not program.ratify");
+    expect(failure.advice).toContain("nightshift run <program> --version <n>");
+  });
+
+  it("never advises `nightshift login`", () => {
+    const messages = [
+      "scoped_forbidden_operation",
+      "scoped_out_of_scope",
+      "token_revoked",
+      "token_expired",
+      "token_not_found",
+    ].flatMap((code) =>
+      ["a plan token may not program.ratify", "a plan token may not run.start"].map((message) =>
+        failureLines(refused(code, message)).join("\n"),
+      ),
+    );
+    for (const text of messages) expect(text).not.toContain("nightshift login");
+  });
+});

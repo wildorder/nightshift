@@ -37,7 +37,7 @@ import {
   providersSet,
   providersStatus,
 } from "./commands/org-remote.js";
-import { planCheck, planPut, planRatify, planShow } from "./commands/plan.js";
+import { planCheck, planPut, planRatify, planReady, planShow } from "./commands/plan.js";
 import { preflight } from "./commands/preflight.js";
 import { createProject } from "./commands/project-create.js";
 import { rateRun } from "./commands/rate.js";
@@ -47,6 +47,7 @@ import { exportRoutes } from "./commands/routes.js";
 import { reverseRuling } from "./commands/ruling.js";
 import { run } from "./commands/run.js";
 import { secretList, secretRemove, secretSet } from "./commands/secrets.js";
+import { tokenCreate, tokenList, tokenRevoke } from "./commands/token.js";
 import { whoami } from "./commands/whoami.js";
 import type { CliEnvironment } from "./environment.js";
 import { describeFailure, failureLines, UsageError } from "./failures.js";
@@ -64,7 +65,8 @@ Usage:
   nightshift plan put <program> --dir <scratch> [--based-on <n>] [--project <id>]
   nightshift plan show <program> [--version <n>] [--dir <scratch>] [--project <id>]
   nightshift plan check <program> [--dir <scratch>] [--project <id>]
-  nightshift plan ratify <program> [--project <id>]
+  nightshift plan ratify <program> [--version <n>] [--project <id>]
+  nightshift plan ready <program> [--version <n>] [--note <text>] [--project <id>]
   nightshift plan conversation <program> [--list | --keep <3,5-7>] [--summary <file>] [--session <path>] [--project <id>]
   nightshift preflight <program> [--repo <path>] [--recheck]
   nightshift gates <program> [--record [--findings <file>] | --recorded] [--landings <n>] [--json] [--repo <path>]
@@ -99,6 +101,9 @@ Usage:
   nightshift secret set <NAME> [--project <id>] [--repo <path>]
   nightshift secret list [--project <id>] [--repo <path>]
   nightshift secret rm <NAME> [--project <id>] [--repo <path>]
+  nightshift token create --name <name> --projects <id,…> [--expires <90d|never|…>] [--org <id>]
+  nightshift token list [--org <id>]
+  nightshift token revoke <name|id> [--org <id>]
   nightshift routes export <program> [--run <id>] [--repo <path>]
   nightshift routes export --project <id>
   nightshift id <prefix>
@@ -295,13 +300,14 @@ const doProject = async (environment: CliEnvironment, args: readonly string[]): 
 
 const doRun = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
   const usage =
-    "nightshift run <program | contract> [--repo <path>] [--remote [--compute <tier>] [--no-push]]";
+    "nightshift run <program | contract> [--version <n>] [--repo <path>] [--remote [--compute <tier>] [--no-push]]";
   const { values, positionals } = parse(
     {
       args: [...args],
       options: {
         repo: { type: "string" },
         remote: { type: "boolean", default: false },
+        version: { type: "string" },
         compute: { type: "string" },
         "no-push": { type: "boolean", default: false },
         attended: { type: "boolean", default: false },
@@ -328,8 +334,10 @@ const doRun = async (environment: CliEnvironment, args: readonly string[]): Prom
   const harness = optional(values, "harness");
   const model = optional(values, "model");
   const compute = optional(values, "compute");
+  const version = versionNumber("version", optional(values, "version"), usage);
   const result = await run(environment, {
     contract,
+    ...(version === undefined ? {} : { version }),
     ...(repo === undefined ? {} : { repo }),
     remote: values.remote === true,
     ...(compute === undefined ? {} : { compute }),
@@ -417,7 +425,8 @@ const versionNumber = (
 
 const doPlan = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
   const [subcommand, ...rest] = args;
-  const usage = "nightshift plan put|show|check|ratify|conversation <program> [--project <id>]";
+  const usage =
+    "nightshift plan put|show|check|ratify|ready|conversation <program> [--project <id>]";
   if (subcommand === "conversation") {
     const { id, repo, values } = programArgs(rest, CONVERSATION_USAGE, {
       list: { type: "boolean" },
@@ -446,7 +455,8 @@ const doPlan = async (environment: CliEnvironment, args: readonly string[]): Pro
     subcommand !== "put" &&
     subcommand !== "show" &&
     subcommand !== "check" &&
-    subcommand !== "ratify"
+    subcommand !== "ratify" &&
+    subcommand !== "ready"
   ) {
     throw new UsageError(
       subcommand === undefined
@@ -456,14 +466,18 @@ const doPlan = async (environment: CliEnvironment, args: readonly string[]): Pro
     );
   }
   const flags: Record<string, { type: "boolean" | "string" }> = { project: { type: "string" } };
-  if (subcommand !== "ratify") flags.dir = { type: "string" };
+  if (subcommand !== "ratify" && subcommand !== "ready") flags.dir = { type: "string" };
+  if (subcommand === "ready") flags.note = { type: "string" };
   if (subcommand === "put") flags["based-on"] = { type: "string" };
-  if (subcommand === "show") flags.version = { type: "string" };
+  if (subcommand === "show" || subcommand === "ratify" || subcommand === "ready") {
+    flags.version = { type: "string" };
+  }
   const { id, repo, values } = programArgs(rest, usage, flags);
   const project = optional(values, "project");
   const dir = optional(values, "dir");
   const version = versionNumber("version", optional(values, "version"), usage);
   const basedOn = versionNumber("based-on", optional(values, "based-on"), usage);
+  const note = optional(values, "note");
   const options = {
     id,
     ...(repo === undefined ? {} : { repo }),
@@ -471,6 +485,7 @@ const doPlan = async (environment: CliEnvironment, args: readonly string[]): Pro
     ...(dir === undefined ? {} : { dir }),
     ...(version === undefined ? {} : { version }),
     ...(basedOn === undefined ? {} : { basedOn }),
+    ...(note === undefined ? {} : { note }),
   };
   switch (subcommand) {
     case "put":
@@ -479,6 +494,8 @@ const doPlan = async (environment: CliEnvironment, args: readonly string[]): Pro
       return planShow(environment, options);
     case "check":
       return planCheck(environment, options);
+    case "ready":
+      return planReady(environment, options);
     default:
       return planRatify(environment, options);
   }
@@ -884,6 +901,46 @@ const doSecret = async (environment: CliEnvironment, args: readonly string[]): P
   throw new UsageError("`nightshift secret` takes `set <NAME>`, `list` or `rm <NAME>`", usage);
 };
 
+/** `nightshift token create|list|revoke` (S-02): a person's scoped tokens. */
+const doToken = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
+  const usage =
+    "nightshift token create --name <name> --projects <id,…> [--expires <90d|never|…>] | token list | token revoke <name|id>  [--org <id>]";
+  const { values, positionals } = parse(
+    {
+      args: [...args],
+      options: {
+        name: { type: "string" },
+        projects: { type: "string" },
+        expires: { type: "string" },
+        org: { type: "string" },
+      },
+      allowPositionals: true,
+      strict: true,
+    },
+    usage,
+  );
+  const [verb, target] = positionals;
+  const org = optional(values, "org");
+  const options = org === undefined ? {} : { org };
+  if (verb === "create") {
+    const name = optional(values, "name");
+    const projects = optional(values, "projects");
+    if (name === undefined || projects === undefined) {
+      throw new UsageError("`nightshift token create` needs --name and --projects", usage);
+    }
+    const expires = optional(values, "expires");
+    return tokenCreate(environment, {
+      ...options,
+      name,
+      projects,
+      ...(expires === undefined ? {} : { expires }),
+    });
+  }
+  if (verb === "list") return tokenList(environment, options);
+  if (verb === "revoke" && target !== undefined) return tokenRevoke(environment, target, options);
+  throw new UsageError("`nightshift token` takes `create`, `list` or `revoke <name|id>`", usage);
+};
+
 /** `nightshift remote status|pause|resume|cancel <program>` (P10, D-P10-18). */
 const doRemote = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
   const usage =
@@ -1059,6 +1116,8 @@ const dispatch = async (
       return doOrg(environment, args);
     case "secret":
       return doSecret(environment, args);
+    case "token":
+      return doToken(environment, args);
     case "remote":
       return doRemote(environment, args);
     case "line":

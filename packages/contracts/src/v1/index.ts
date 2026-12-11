@@ -34,6 +34,7 @@ export * from "./report-export.js";
 export * from "./routing-decision.js";
 export * from "./routing-policy.js";
 export * from "./run.js";
+export * from "./scoped-token.js";
 export {
   declaredSecrets,
   MIN_REDACTED_SECRET_LENGTH,

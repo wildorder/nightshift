@@ -28,6 +28,15 @@ export {
   worktreePath,
 } from "./paths.js";
 export {
+  API_ENDPOINT_ENV,
+  API_TOKEN_ENV,
+  API_TOKEN_FILE_ENV,
+  hostedStageOf,
+  type ResolvedSession,
+  type ResolveSessionOptions,
+  resolveSession,
+} from "./resolve.js";
+export {
   type CognitoProfile,
   CognitoProfileSchema,
   type Credentials,
