@@ -923,6 +923,14 @@ later program needs and cannot derive; full account in
     checkpoint record, planned decisions, irreversible confirmations, events;
     (d) `admitDispatch`, the one admission, whose refusal ends the run
     interrupted. Post-write races are named in A-75 and leave consistent state.
+  - `nightshift run {id} --remote` (`apps/cli/src/commands/run-program.ts`,
+    `runRemote`) now calls `program.start` once: the version from the scratch or
+    `--version`, the tier from `--compute`, the confirmations from
+    `--confirm-irreversible`, and `--project` when there is no clone. It does no
+    local git, branch or push; the plane does all of that. It prints the run id
+    first and watches as before, and it keeps the cancel-and-retry of a
+    superseded paused run. The local run is unchanged. `program_run_live` from
+    the start now carries `programId` and `liveRunId` in the body.
   - `GitHubStartClient` (`packages/core/src/ports/github.ts`) is the port:
     `fileAt`, `createBranch` (create-only, a contents:write token for the one
     repository; an existing ref is left and its head returned) and `compare`.
