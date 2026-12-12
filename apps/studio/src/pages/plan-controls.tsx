@@ -26,6 +26,7 @@ import { usd, when } from "../lib/format.js";
 import { principalLabel } from "../lib/plan-draft.js";
 import {
   defaultStartTier,
+  type OrgConfigRead,
   pendingConfirmations,
   runDisabledReason,
   startCost,
@@ -322,21 +323,28 @@ export const RunControl = ({
     },
   });
 
+  const org: OrgConfigRead =
+    orgConfig.isError || orgId === undefined
+      ? { read: "unread" }
+      : orgConfig.data === undefined || orgConfig.data === null
+        ? { read: "absent" }
+        : { read: "found", orgConfig: orgConfig.data };
   const reason =
-    runDisabledReason({ portAvailable: planActs !== undefined, state: draft.state, check }) ??
+    runDisabledReason({
+      portAvailable: planActs !== undefined,
+      state: draft.state,
+      check,
+      orgConfig: orgConfig.isPending && orgId !== undefined ? "loading" : org.read,
+    }) ??
     (contract === undefined ? "the contract of this version could not be read" : undefined) ??
     (corrected.isError
       ? "the decisions this plan corrects could not be read"
       : corrected.isPending
         ? "reading the decisions this plan corrects"
-        : undefined) ??
-    (orgConfig.isPending && orgId !== undefined
-      ? "reading the organisation's ceilings"
-      : undefined);
+        : undefined);
   const blocked =
     reason ?? (allConfirmed ? undefined : "confirm each irreversible correction below");
-  const cost =
-    contract === undefined ? undefined : startCost(contract, orgConfig.data ?? undefined, tier);
+  const cost = contract === undefined ? undefined : startCost(contract, org, tier);
   const author = latest.author;
 
   return (
@@ -371,7 +379,11 @@ export const RunControl = ({
           </label>
         ))}
       </fieldset>
-      {cost === undefined ? null : (
+      {contract !== undefined && cost === undefined && org.read === "unread" ? (
+        <p data-testid="start-cost">
+          Estimated ceiling cost: <b>unknown</b>, the organisation's ceilings could not be read.
+        </p>
+      ) : cost === undefined ? null : (
         <p data-testid="start-cost">
           Estimated ceiling cost: <b>{usd(cost.estimated)}</b> ({cost.hours.toFixed(2)} h on {tier},
           at most)

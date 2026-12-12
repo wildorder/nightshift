@@ -9,6 +9,7 @@ import {
   type Principal,
   PrincipalSchema,
 } from "@nightshift/contracts";
+import type { ProjectStores } from "@nightshift/core";
 import {
   createFixtures,
   estimateUsd,
@@ -117,11 +118,16 @@ const NOT_READY: PlanDraftCheck = {
   reasons: [{ kind: "unanswered_decision", message: "decision D-01 has no answer" }],
 };
 
-const mountPlan = (seed: Seed = {}, check: PlanDraftCheck = READY) =>
+const mountPlan = (
+  seed: Seed = {},
+  check: PlanDraftCheck = READY,
+  serve?: (seeded: InMemoryStores) => ProjectStores,
+) =>
   mountStudio(seedOf(seed), {
     at: planPath,
     documents: documents(f0, seed),
     checks: { 1: check },
+    ...(serve === undefined ? {} : { serve }),
   });
 
 const runButton = () => screen.findByRole("button", { name: /Ratify and run version 1/ });
@@ -248,6 +254,42 @@ describe("the run control", () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Confirm and start" }));
     await waitFor(() => expect(m.starts[0]).toEqual({ version: 1, tier: "best" }));
+  });
+
+  it("fails closed when the organisation's ceilings cannot be read: no cost, no start", async () => {
+    const m = await mountPlan({}, READY, (seeded) => ({
+      ...seeded,
+      orgConfigs: {
+        ...seeded.orgConfigs,
+        get: async () => {
+          throw new Error("org config unreadable");
+        },
+      },
+    }));
+    const reason = await screen.findByText(/the cost cannot be said/);
+    expect(reason).toBeTruthy();
+    const run = await runButton();
+    expect((run as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("run-disabled-reason").textContent).toContain("cannot be said");
+    const cost = screen.getByTestId("start-cost").textContent ?? "";
+    expect(cost).toContain("unknown");
+    expect(cost).not.toContain("$");
+    fireEvent.click(run);
+    expect(screen.queryByRole("button", { name: "Confirm and start" })).toBeNull();
+    expect(m.starts).toHaveLength(0);
+  });
+
+  it("prices with the defaults and allows starting when the org has no config record", async () => {
+    const m = await mountPlan();
+    expect(await m.stores.orgConfigs.get(orgId as never)).toBeUndefined();
+    const run = await runButton();
+    await waitFor(() => expect((run as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByTestId("start-cost").textContent).toContain(
+      usd(estimateUsd("good", runHoursOf(HOURS * 3600, DEFAULT_COMPUTE_CEILINGS))),
+    );
+    fireEvent.click(run);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm and start" }));
+    await waitFor(() => expect(m.starts).toHaveLength(1));
   });
 
   it("blocks on an irreversible correction until it is confirmed by name", async () => {

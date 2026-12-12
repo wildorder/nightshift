@@ -25,13 +25,29 @@ export interface StartCost {
   readonly estimated: number;
 }
 
-/** The CLI's `dispatchCost`: the org's ceilings (or the defaults) bound the hours, the tier prices them. */
+/**
+ * What the Studio knows of the organisation's config: a read that found a record,
+ * a read that succeeded and found none (the plane then uses the defaults), or no
+ * read at all (failed, or the acting org is unknown) so the ceilings are not known.
+ */
+export type OrgConfigRead =
+  | { readonly read: "found"; readonly orgConfig: Pick<OrgConfig, "compute"> }
+  | { readonly read: "absent" }
+  | { readonly read: "unread" };
+
+/**
+ * The CLI's `dispatchCost`: the org's ceilings (or the defaults when the read found
+ * no record) bound the hours, the tier prices them. Undefined when the ceilings
+ * were not read: a default-priced figure could sit below what the plane admits.
+ */
 export const startCost = (
   contract: Pick<ProgramContract, "costPolicy">,
-  orgConfig: Pick<OrgConfig, "compute"> | undefined,
+  org: OrgConfigRead,
   tier: ComputeTier,
-): StartCost => {
-  const ceilings = orgConfig?.compute ?? DEFAULT_COMPUTE_CEILINGS;
+): StartCost | undefined => {
+  if (org.read === "unread") return undefined;
+  const ceilings =
+    (org.read === "found" ? org.orgConfig.compute : undefined) ?? DEFAULT_COMPUTE_CEILINGS;
   const hours = runHoursOf(contract.costPolicy.maxWallClockSeconds, ceilings);
   return { ceilings, hours, estimated: estimateUsd(tier, hours) };
 };
@@ -45,11 +61,16 @@ export const runDisabledReason = (input: {
   readonly portAvailable: boolean;
   readonly state: PlanDraftState;
   readonly check: PlanDraftCheck | null | undefined;
+  /** `loading` while the read is in flight; otherwise how it ended. */
+  readonly orgConfig: OrgConfigRead["read"] | "loading";
 }): string | undefined => {
   if (!input.portAvailable) return "this Studio has no way to start a run";
   if (input.state === "declined") return "this draft was declined";
   if (input.check === undefined) return "the plane's check of this version is still loading";
   if (input.check === null) return "the plane's check of this version is unavailable";
   if (!input.check.ready) return "the plane's check does not find this version ready";
+  if (input.orgConfig === "loading") return "reading the organisation's ceilings";
+  if (input.orgConfig === "unread")
+    return "the organisation's ceilings could not be read; the cost cannot be said";
   return undefined;
 };
