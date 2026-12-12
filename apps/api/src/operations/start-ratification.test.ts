@@ -340,7 +340,7 @@ describe("commit", () => {
     await put(w, contractOf(w), 1);
     const prepared = await prepare(w, { config: configOf({ secrets: ["NPM_TOKEN"] }) });
     expect(prepared.enriched).toBe(true);
-    expect(prepared.alreadyRatified).toBe(true);
+    expect(prepared.alreadyRatified).toBe(false);
     expect(prepared.planHash).toBe(first.planHash);
     expect(prepared.version).toBe(3);
     const ratified = await prepared.commit();
@@ -352,6 +352,34 @@ describe("commit", () => {
     const draft = await w.deps.stores.planDrafts.get(projectId, programId);
     expect(draft).toMatchObject({ state: "ratified", latestVersion: 3 });
     expect(draft?.acts.at(-1)).toMatchObject({ kind: "ratified", version: 3 });
+  });
+
+  it("ratifies a newer identical version the program record already holds", async () => {
+    const w = await setup();
+    await put(w, contractOf(w), null);
+    await (await prepare(w)).commit();
+    await put(w, contractOf(w), 1);
+    const prepared = await prepare(w, { version: 2 });
+    expect(prepared.enriched).toBe(false);
+    expect(prepared.version).toBe(2);
+    expect(prepared.alreadyRatified).toBe(false);
+    await prepared.commit();
+    const draft = await w.deps.stores.planDrafts.get(w.scope.projectId, w.scope.programId);
+    expect(draft).toMatchObject({ state: "ratified", latestVersion: 2 });
+    expect(draft?.acts.at(-1)).toMatchObject({ kind: "ratified", version: 2, by: w.user });
+  });
+
+  it("records no new act when the version's ratified act is already the last", async () => {
+    const w = await setup();
+    await put(w, contractOf(w), null);
+    await put(w, contractOf(w), 1);
+    await (await prepare(w, { version: 2 })).commit();
+    const again = await prepare(w, { version: 2 });
+    expect(again.alreadyRatified).toBe(true);
+    expect(again.version).toBe(2);
+    const before = await snapshot(w);
+    await again.commit();
+    expect(await snapshot(w)).toBe(before);
   });
 
   it("leaves a non-enriched already-ratified latest version as a no-op reporting it", async () => {

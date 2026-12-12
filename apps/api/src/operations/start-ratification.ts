@@ -52,7 +52,7 @@ export interface PreparedStartRatification {
   readonly version: number;
   /** The config adds something the stored version lacks, so `commit` writes a version first. */
   readonly enriched: boolean;
-  /** The program already holds this plan hash ratified: `commit` writes nothing unless `enriched`, when it still records the draft version and its ratification. */
+  /** The draft already stands ratified at `version` by this hash, last act included: the start changes no approval state. */
   readonly alreadyRatified: boolean;
   /** The confirmations of irreversible corrections to record on the run. */
   readonly confirmations: readonly Decision[];
@@ -160,7 +160,16 @@ export const prepareStartRatification = async (
     );
   }
 
-  const alreadyRatified = !prepared.write;
+  // The start changes no approval state only when the draft already stands
+  // ratified at exactly the reported version and hash.
+  const lastAct = draft.acts.at(-1);
+  const reported = enriched ? latest.version + 1 : latest.version;
+  const alreadyRatified =
+    !enriched &&
+    draft.state === "ratified" &&
+    lastAct?.kind === "ratified" &&
+    lastAct.version === reported &&
+    lastAct.planHash === hash;
   const read = latest.version;
 
   const commit = async (): Promise<ProgramContract> => {
@@ -174,10 +183,8 @@ export const prepareStartRatification = async (
         `version ${read} is no longer the latest (version ${now.latestVersion}); nothing was ratified`,
       );
     }
-    // Already ratified and nothing to add: a no-op. An enriched start still appends
-    // and ratifies its draft version; only the program-record write is then a no-op.
-    if (alreadyRatified && !enriched) return prepared.body;
-
+    // Always through the draft's ratification: a retry of an approved version
+    // is a no-op on the draft, and a ratified program record is left alone.
     if (enriched) {
       const bytes = new TextEncoder().encode(`${JSON.stringify(merged, null, 2)}\n`);
       const contractSha256 = sha256Hex(bytes);
@@ -217,7 +224,7 @@ export const prepareStartRatification = async (
   return {
     contract: prepared.body,
     planHash: hash,
-    version: enriched ? read + 1 : target.version,
+    version: reported,
     enriched,
     alreadyRatified,
     confirmations,
