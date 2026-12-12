@@ -12,6 +12,8 @@ import {
 import { createUlidIdGenerator, nowIso, systemClock } from "@nightshift/core";
 import {
   createFetchTransport,
+  createHttpDispatchControls,
+  createHttpPlanActs,
   createHttpScopedTokens,
   createHttpStores,
   routes,
@@ -122,6 +124,8 @@ const renderStudio = async (
     documents: documentsOver(transport),
     drafts: draftsOver(transport),
     tokens: tokensOver(transport),
+    planActs: createHttpPlanActs({ transport }),
+    dispatches: createHttpDispatchControls({ transport }),
     signOut: signOutAndLeave,
   };
   render(
