@@ -9,6 +9,7 @@ import type {
   Clock,
   Envelope,
   GitHubAppClient,
+  GitHubStartClient,
   IdGenerator,
   NightshiftStores,
   PlanDocumentStore,
@@ -85,7 +86,7 @@ export interface ApiDeps {
    */
   readonly envelope?: Envelope;
   /** The Nightshift GitHub App (P10, D-P10-02). Optional for the same reason; 501 when absent. */
-  readonly github?: GitHubAppClient;
+  readonly github?: GitHubAppClient & Partial<GitHubStartClient>;
   /** Mints the engine identity a dispatch carries (D-P10-20). ULIDs when absent. */
   readonly ids?: IdGenerator;
   /** What the runner's machines run (D-P10-16). Recorded on every dispatch. */

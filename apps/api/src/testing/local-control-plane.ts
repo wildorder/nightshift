@@ -26,7 +26,7 @@
  * not import this module, so esbuild never reaches it.
  */
 import { PrincipalSchema } from "@nightshift/contracts";
-import type { Clock, GitHubAppClient, NightshiftStores } from "@nightshift/core";
+import type { Clock, GitHubAppClient, GitHubStartClient, NightshiftStores } from "@nightshift/core";
 import type { RequestPrincipal } from "../auth/principal.js";
 import { ScopedTokenLikeSchema, UserTokenLikeSchema } from "../auth/principal.js";
 import { createLocalEnvelope, generateMasterKey } from "../envelope.js";
@@ -87,6 +87,58 @@ export interface LocalBodies {
   clear(): void;
 }
 
+/**
+ * A scripted GitHub for a server-side start (D-02): files by `repo@ref:path`,
+ * branch heads by `repo@branch`, ancestry by `repo@base...head`, and every ref
+ * create recorded. A create on a branch that already has a head answers
+ * `created: false` at that head and changes nothing.
+ */
+export interface ScriptedGitHubStart extends GitHubStartClient {
+  readonly files: Map<string, string>;
+  readonly heads: Map<string, string>;
+  /** Keys the `base...head` pairs whose base is an ancestor of head; the value is `aheadBy` (0 = identical). */
+  readonly ancestry: Map<string, number>;
+  readonly refCreates: { repository: string; branch: string; sha: string }[];
+  fileKey(repository: string, ref: string, path: string): string;
+  headKey(repository: string, branch: string): string;
+  ancestryKey(repository: string, base: string, head: string): string;
+}
+
+export const scriptedGitHubStart = (): ScriptedGitHubStart => {
+  const files = new Map<string, string>();
+  const heads = new Map<string, string>();
+  const ancestry = new Map<string, number>();
+  const refCreates: { repository: string; branch: string; sha: string }[] = [];
+  const fileKey = (repository: string, ref: string, path: string) => `${repository}@${ref}:${path}`;
+  const headKey = (repository: string, branch: string) => `${repository}@${branch}`;
+  const ancestryKey = (repository: string, base: string, head: string) =>
+    `${repository}@${base}...${head}`;
+  return {
+    files,
+    heads,
+    ancestry,
+    refCreates,
+    fileKey,
+    headKey,
+    ancestryKey,
+    fileAt: async (_installationId, repository, ref, path) =>
+      files.get(fileKey(repository, ref, path)),
+    createBranch: async (_installationId, repository, branch, sha) => {
+      const existing = heads.get(headKey(repository, branch));
+      if (existing !== undefined) return { created: false, head: existing };
+      refCreates.push({ repository, branch, sha });
+      heads.set(headKey(repository, branch), sha);
+      return { created: true };
+    },
+    compare: async (_installationId, repository, base, head) => {
+      const aheadBy = ancestry.get(ancestryKey(repository, base, head));
+      return aheadBy === undefined
+        ? { aheadBy: 0, behindBy: 1, commits: [], complete: true }
+        : { aheadBy, behindBy: 0, commits: [], complete: true };
+    },
+  };
+};
+
 export interface LocalControlPlaneOptions {
   readonly stores: NightshiftStores;
   /**
@@ -98,7 +150,7 @@ export interface LocalControlPlaneOptions {
   readonly clock?: Clock;
   readonly host?: string;
   /** The Nightshift GitHub App's answers (P10, D-P10-02), when a suite needs the routes. */
-  readonly github?: GitHubAppClient;
+  readonly github?: GitHubAppClient & Partial<GitHubStartClient>;
   /** What provisions a dispatch (P10, D-P10-18), when a suite dispatches. */
   readonly dispatcher?: Dispatcher;
 }

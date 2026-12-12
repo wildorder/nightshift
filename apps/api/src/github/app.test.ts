@@ -277,3 +277,102 @@ describe("the promotion pull request client (P26)", () => {
     expect(seen).toHaveLength(2);
   });
 });
+
+describe("the server-side start client (D-02)", () => {
+  interface Seen {
+    readonly method: string;
+    readonly url: string;
+    readonly body: unknown;
+  }
+  const rig = (route: (seen: Seen) => Response) => {
+    const seen: Seen[] = [];
+    const fetchStub = (async (url: string, init?: RequestInit) => {
+      const entry = {
+        method: init?.method ?? "GET",
+        url: String(url),
+        body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+      };
+      seen.push(entry);
+      if (entry.url.endsWith("/access_tokens")) {
+        return new Response(
+          JSON.stringify({ token: "ghs_s", expires_at: "2026-12-12T00:00:00Z" }),
+          {
+            status: 201,
+          },
+        );
+      }
+      return route(entry);
+    }) as typeof fetch;
+    const client = createGitHubAppClient({
+      secret: async () => ({ appId: "1", privateKey }),
+      fetch: fetchStub,
+    });
+    return { client, seen };
+  };
+  const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+
+  it("reads a file at a ref, decoding base64", async () => {
+    const { client, seen } = rig(() =>
+      json({ encoding: "base64", content: Buffer.from("hello\nworld").toString("base64") }),
+    );
+    await expect(client.fileAt(7, "o/r", "main", "docs/a b.md")).resolves.toBe("hello\nworld");
+    expect(seen[1]?.url).toContain("/repos/o/r/contents/docs/a%20b.md?ref=main");
+    expect(seen[0]?.body).toMatchObject({ permissions: { contents: "read" } });
+  });
+
+  it("answers undefined for a file that is not there", async () => {
+    const { client } = rig(() => json({ message: "Not Found" }, 404));
+    await expect(client.fileAt(7, "o/r", "main", "x.md")).resolves.toBeUndefined();
+  });
+
+  it("creates a branch with a write token for exactly one repository", async () => {
+    const { client, seen } = rig(() => json({ ref: "refs/heads/p" }, 201));
+    await expect(client.createBranch(7, "o/r", "program/p", "abc")).resolves.toEqual({
+      created: true,
+    });
+    expect(seen[0]?.body).toMatchObject({
+      permissions: { contents: "write" },
+      repositories: ["r"],
+    });
+    expect(seen[1]).toMatchObject({
+      method: "POST",
+      url: expect.stringContaining("/repos/o/r/git/refs"),
+      body: { ref: "refs/heads/program/p", sha: "abc" },
+    });
+  });
+
+  it("returns the existing head when the ref exists, and never patches, forces or deletes", async () => {
+    const { client, seen } = rig(({ method }) =>
+      method === "POST"
+        ? json({ message: "Reference already exists" }, 422)
+        : json({ object: { sha: "existing1" } }),
+    );
+    await expect(client.createBranch(7, "o/r", "program/p", "abc")).resolves.toEqual({
+      created: false,
+      head: "existing1",
+    });
+    const methods = seen.filter((s) => !s.url.endsWith("/access_tokens")).map((s) => s.method);
+    expect(methods).toEqual(["POST", "GET"]);
+    expect(seen.some((s) => ["PATCH", "DELETE"].includes(s.method))).toBe(false);
+    expect(JSON.stringify(seen)).not.toContain("force");
+  });
+
+  it("refuses other failures to create", async () => {
+    const { client } = rig(() => json({ message: "Resource not accessible" }, 403));
+    await expect(client.createBranch(7, "o/r", "p", "abc")).rejects.toBeInstanceOf(GitHubError);
+  });
+
+  it("compares so a caller can tell an ancestor: ahead, behindBy 0", async () => {
+    const { client } = rig(() =>
+      json({
+        ahead_by: 1,
+        behind_by: 0,
+        commits: [{ sha: "c1", commit: { message: "s", tree: { sha: "t" } }, parents: [] }],
+      }),
+    );
+    await expect(client.compare(7, "o/r", "base", "head")).resolves.toMatchObject({
+      aheadBy: 1,
+      behindBy: 0,
+    });
+  });
+});

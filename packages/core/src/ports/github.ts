@@ -120,6 +120,37 @@ export interface GitHubPromotionClient {
   ): Promise<PullRequestFacts>;
 }
 
+/**
+ * What a server-side start asks GitHub (D-02): separate from `GitHubAppClient`
+ * so the fakes of that one need no change. The plane makes the program branch
+ * itself, create-only: it never moves, forces or deletes a ref.
+ */
+export interface GitHubStartClient {
+  /** The file's text at `ref`, read with a contents-read token; `undefined` for a 404. */
+  fileAt(
+    installationId: number,
+    repository: string,
+    ref: string,
+    path: string,
+  ): Promise<string | undefined>;
+  /**
+   * Creates `refs/heads/{branch}` at `sha` with a contents-write token minted
+   * for this one repository. When the ref already exists it is left where it
+   * stands and its head is returned.
+   */
+  createBranch(
+    installationId: number,
+    repository: string,
+    branch: string,
+    sha: string,
+  ): Promise<{ readonly created: true } | { readonly created: false; readonly head: string }>;
+  /**
+   * As the promotion client's compare: `base` is an ancestor of `head` when the
+   * status is ahead or identical, that is `behindBy` is 0.
+   */
+  compare: GitHubPromotionClient["compare"];
+}
+
 /** `owner/name` from the forms a contract's `repository.url` takes. */
 export const repositoryNameOf = (url: string): string | undefined => {
   const match =
