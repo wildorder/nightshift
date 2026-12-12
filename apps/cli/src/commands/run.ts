@@ -8,7 +8,13 @@
  * written to match, and a `nightshift run` that reimplemented the writes would
  * make it false on the first divergence.
  *
- * **Nothing is spawned.** The run is created `pending`, and what starts it is a
+ * `--remote` is different and thinner still: it is the carrier of the owner's
+ * yes (A-16, D-05). It names the version, asks the plane to start
+ * (`program.start`: ratify, make the branch, dispatch), prints the run id and
+ * watches. No local git command runs, `--push/--no-push` has no effect, and
+ * `--project <id>` lets a person with no clone start from an empty directory.
+ *
+ * **Nothing is spawned** by a local attended run. The run is created `pending`, and what starts it is a
  * human opening their orchestrator in the repository so the Nightshift MCP
  * server attaches. Authorizing work is a human act at a terminal, so the last
  * line this prints is an instruction to a person, not a process.
@@ -33,6 +39,8 @@ export interface RunOptions {
   /** The operator's clone. Defaults to the working directory. */
   readonly repo?: string;
   readonly remote: boolean;
+  /** The project the program belongs to, for a person with no clone or `nightshift.config.json`. */
+  readonly project?: string;
   /** The version the person read and approves; without it a token-written latest version is refused. */
   readonly version?: number;
   /** A planned program only: create the run and let a human's own session orchestrate it. */
@@ -91,6 +99,7 @@ const readSource = async (
       repoPath,
       name: options.contract,
       use: "latest",
+      ...(options.project === undefined ? {} : { project: options.project }),
     });
     return { program: files.contract, planText: files.planText, files };
   }
@@ -160,11 +169,11 @@ export const run = async (environment: CliEnvironment, options: RunOptions): Pro
     });
     return {
       exitCode: planned.exitCode,
-      runId: planned.started?.run.runId ?? "",
+      runId: planned.remoteStart?.runId ?? planned.started?.run.runId ?? "",
       programId: source.files.contract.programId,
       projectId: source.files.contract.projectId,
       rootNodeId: planned.started?.rootNode.executionNodeId ?? "",
-      baseCommit: planned.started?.baseCommit ?? "",
+      baseCommit: planned.remoteStart?.baseSha ?? planned.started?.baseCommit ?? "",
     };
   }
 

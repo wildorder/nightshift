@@ -388,7 +388,7 @@ const printStudio = (environment: CliEnvironment, session: Session, scope: Progr
 };
 
 /** Why `ratify`/`run` will not ratify a scoped token's version without being told which one was read. */
-const refuseScoped = (
+export const refuseScoped = (
   environment: CliEnvironment,
   program: string,
   version: PlanDraftVersion,

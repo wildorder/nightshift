@@ -1,6 +1,9 @@
 /**
  * `nightshift run` of a planned program whose program already has a live run
- * (PIP-9): the refusal is plain, and nothing launches or dispatches.
+ * (PIP-9): the refusal is plain, and nothing launches. And what `--remote`
+ * decides itself, with the plane's answer held fixed: the version it names, the
+ * scoped-token refusal, and the plane's refusals said. The live-run cases of a
+ * remote start against the real handler are `test/src/cli/run-remote.test.ts`'s.
  */
 import type { Dispatch, ExecutionNode, Run } from "@nightshift/contracts";
 import {
@@ -17,8 +20,6 @@ import { createTestEnvironment, type TestEnvironment } from "../testing/harness.
 
 const mocks = vi.hoisted(() => ({
   startRun: vi.fn(),
-  dispatchRun: vi.fn(),
-  assertDispatchable: vi.fn(),
   watchDispatch: vi.fn(),
   ratified: undefined as unknown,
 }));
@@ -37,17 +38,6 @@ vi.mock("../program-branch.js", () => ({
   ensureProgramBranch: async () => undefined,
   checkOutProgramBranch: async () => undefined,
 }));
-vi.mock("./remote.js", () => ({
-  assertRemoteReady: async () => ({
-    repositoryUrl: "https://github.com/wildorder/fixture",
-    branch: "program/fixture",
-    baseSha: "a".repeat(40),
-    tier: "good",
-    source: "default",
-  }),
-  dispatchRun: mocks.dispatchRun,
-  assertDispatchable: mocks.assertDispatchable,
-}));
 vi.mock("./watch.js", () => ({ watchDispatch: mocks.watchDispatch }));
 
 const { runProgram } = await import("./run-program.js");
@@ -55,8 +45,6 @@ const { runProgram } = await import("./run-program.js");
 const live: TestEnvironment[] = [];
 beforeEach(() => {
   mocks.startRun.mockReset();
-  mocks.dispatchRun.mockReset();
-  mocks.assertDispatchable.mockReset();
   mocks.watchDispatch.mockReset();
 });
 afterEach(async () => {
@@ -116,87 +104,127 @@ const attempt = async (remote: boolean, liveRun: LiveRun = { location: "local" }
   const result = await runProgram(
     environment,
     session,
-    { id: "fixture", directory: "docs/programs/fixture", contract, planText: "plan" } as never,
+    {
+      id: "fixture",
+      directory: "docs/programs/fixture",
+      contract,
+      planText: "plan",
+      scope: { projectId: contract.projectId, programId: contract.programId },
+    } as never,
     { repoPath: created.environment.cwd, attended: false, remote },
   );
   return { result, created, exec, contract, sent };
 };
 
-describe.each([
-  ["nightshift run", false],
-  ["nightshift run --remote", true],
-])("%s when the program already has a live run", (_name, remote) => {
-  it("names the program and the live run, exits non-zero, and launches and dispatches nothing", async () => {
-    const { result, created, exec, contract } = await attempt(remote);
-    expect(result.exitCode).toBe(1);
-    expect(result.started).toBeUndefined();
-    void contract;
-    expect(created.err).toContain(
-      "program fixture already has a live run: run_LIVE, a local run still in progress. Wait for it to end.",
+describe.each([["nightshift run", false]])(
+  "%s when the program already has a live run",
+  (_name, remote) => {
+    it("names the program and the live run, exits non-zero, and launches and dispatches nothing", async () => {
+      const { result, created, exec, contract } = await attempt(remote);
+      expect(result.exitCode).toBe(1);
+      expect(result.started).toBeUndefined();
+      void contract;
+      expect(created.err).toContain(
+        "program fixture already has a live run: run_LIVE, a local run still in progress. Wait for it to end.",
+      );
+      expect(created.out).toEqual(expect.not.arrayContaining([expect.stringContaining("run_")]));
+      expect(exec).not.toHaveBeenCalled();
+      expect(mocks.watchDispatch).not.toHaveBeenCalled();
+    });
+  },
+);
+
+describe("nightshift run --remote carries the owner's yes", () => {
+  const author = { kind: "user", userId: "u1" };
+  const response = {
+    runId: createFixtures().scope.runId,
+    version: 2,
+    planHash: "a".repeat(64),
+    ratified: true,
+    branch: { name: "program/fixture", head: "a".repeat(40), created: true },
+    baseSha: "a".repeat(40),
+    carriedStrands: [],
+    tier: "good",
+    dispatch: makeDispatch(createFixtures()),
+  };
+
+  const remote = async (
+    version: { version: number; author: unknown },
+    options: { version?: number; compute?: string } = {},
+    answer: { status: number; body: unknown } = { status: 201, body: response },
+  ) => {
+    const created = await createTestEnvironment({
+      git: async () => {
+        throw new Error("no git on the remote path");
+      },
+    });
+    live.push(created);
+    const f = createFixtures();
+    const contract = makeProgramContract(f, {});
+    const sent: { method: string; path: string; body?: unknown }[] = [];
+    const session = {
+      stores: {},
+      transport: async (request: { method: string; path: string; body?: unknown }) => {
+        sent.push(request);
+        return answer;
+      },
+    } as unknown as Session;
+    mocks.watchDispatch.mockResolvedValue(0);
+    const result = await runProgram(
+      created.environment,
+      session,
+      {
+        id: "fixture",
+        directory: "docs/programs/fixture",
+        contract,
+        planText: "plan",
+        scope: { projectId: contract.projectId, programId: contract.programId },
+        version,
+      } as never,
+      { repoPath: created.environment.cwd, attended: false, remote: true, ...options },
     );
-    expect(created.out).toEqual(expect.not.arrayContaining([expect.stringContaining("run_")]));
-    expect(exec).not.toHaveBeenCalled();
-    expect(mocks.dispatchRun).not.toHaveBeenCalled();
+    return { result, created, sent };
+  };
+
+  it("sends one start for the latest version, prints the run id first, and watches", async () => {
+    const { result, created, sent } = await remote({ version: 2, author });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.path).toMatch(/\/starts$/);
+    expect(sent[0]?.body).toEqual({ version: 2 });
+    expect(created.out[0]).toBe(response.runId);
+    expect(created.out.join("\n")).toContain("nightshift remote status fixture");
+    expect(mocks.watchDispatch).toHaveBeenCalledTimes(1);
+    expect(result.exitCode).toBe(0);
+  });
+
+  it("sends the version named, and the tier only when --compute was given", async () => {
+    const { sent } = await remote({ version: 3, author }, { version: 2, compute: "best" });
+    expect(sent[0]?.body).toEqual({ version: 2, tier: "best" });
+  });
+
+  it("refuses a token-written latest version without --version, sending nothing", async () => {
+    const { result, created, sent } = await remote({
+      version: 2,
+      author: { kind: "scoped", name: "planner" },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(sent).toEqual([]);
+    expect(created.err[1]).toContain("nightshift run fixture --version 2");
     expect(mocks.watchDispatch).not.toHaveBeenCalled();
   });
-});
 
-describe("nightshift run when the program's live run is remote (A-68)", () => {
-  it("names a run still on its machine, and the verbs that stop it", async () => {
-    const { result, created, sent } = await attempt(true, {
-      location: "remote",
-      dispatch: { status: "running" },
-    });
-    expect(result.exitCode).toBe(1);
-    expect(created.err.join("\n")).toContain("run_LIVE is running on its machine");
-    expect(created.err.join("\n")).toContain("`nightshift remote pause fixture`");
-    expect(created.err.join("\n")).toContain("`nightshift remote cancel fixture`");
-    expect(sent).toEqual([]);
-  });
-
-  it("names a paused run of this plan: resume it, or cancel it", async () => {
-    const { result, created, sent } = await attempt(true, {
-      location: "remote",
-      dispatch: {
-        status: "stopped",
-        failure: { code: "paused", message: "paused by the operator" },
+  it("says the plane's reason on stderr and exits non-zero, watching nothing", async () => {
+    const { result, created } = await remote(
+      { version: 2, author },
+      {},
+      {
+        status: 422,
+        body: { error: { code: "plan_not_ready", message: "the plan is not ready: no strands" } },
       },
-    });
+    );
     expect(result.exitCode).toBe(1);
-    expect(created.err.join("\n")).toContain(
-      "run_LIVE is paused, its machine stopped (paused by the operator)",
-    );
-    expect(created.err.join("\n")).toContain("`nightshift remote resume fixture`");
-    expect(sent).toEqual([]);
-  });
-
-  it("cancels by itself a paused run of an earlier plan, says so, and starts again", async () => {
-    const { created, sent } = await attempt(true, {
-      location: "remote",
-      dispatch: {
-        status: "stopped",
-        failure: { code: "paused", message: "paused by the operator" },
-      },
-      planHash: "c".repeat(64),
-    });
-    expect(created.out.join("\n")).toContain(
-      "run_LIVE was paused under an earlier plan; it is cancelled",
-    );
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ method: "POST" });
-    expect(sent[0]?.path).toMatch(/\/runs\/run_LIVE\/dispatch\/cancel$/);
-    expect(sent[0]?.body).toEqual({
-      reason: "Superseded: the program was run again under a newer ratified plan.",
-    });
-    expect(mocks.startRun).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("nightshift run --remote that the CLI can refuse", () => {
-  it("refuses before the run exists, so no run holds the program (2026-10-28)", async () => {
-    mocks.assertDispatchable.mockRejectedValue(new Error("the tier is over the org's ceiling"));
-    await expect(attempt(true)).rejects.toThrow("the tier is over the org's ceiling");
-    expect(mocks.startRun).not.toHaveBeenCalled();
-    expect(mocks.dispatchRun).not.toHaveBeenCalled();
+    expect(created.err).toContain("the plan is not ready: no strands");
+    expect(created.out).toEqual([]);
+    expect(mocks.watchDispatch).not.toHaveBeenCalled();
   });
 });

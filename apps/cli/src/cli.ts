@@ -71,7 +71,7 @@ Usage:
   nightshift preflight <program> [--repo <path>] [--recheck]
   nightshift gates <program> [--record [--findings <file>] | --recorded] [--landings <n>] [--json] [--repo <path>]
   nightshift run <program> [--attended] [--harness <name>] [--model <name>] [--confirm-irreversible <decisionId>]… [--repo <path>]
-  nightshift run <program> --remote [--compute good|better|best] [--repo <path>]
+  nightshift run <program> --remote [--version <n>] [--compute good|better|best] [--project <id>]
   nightshift remote status <program> [--watch] [--run <id>] [--repo <path>]
   nightshift remote pause|resume|cancel <program> [--run <id>] [--repo <path>]
   nightshift line status [--repo <path>]
@@ -300,12 +300,13 @@ const doProject = async (environment: CliEnvironment, args: readonly string[]): 
 
 const doRun = async (environment: CliEnvironment, args: readonly string[]): Promise<number> => {
   const usage =
-    "nightshift run <program | contract> [--version <n>] [--repo <path>] [--remote [--compute <tier>] [--no-push]]";
+    "nightshift run <program | contract> [--version <n>] [--repo <path>] [--project <id>] [--remote [--compute <tier>]]";
   const { values, positionals } = parse(
     {
       args: [...args],
       options: {
         repo: { type: "string" },
+        project: { type: "string" },
         remote: { type: "boolean", default: false },
         version: { type: "string" },
         compute: { type: "string" },
@@ -334,9 +335,11 @@ const doRun = async (environment: CliEnvironment, args: readonly string[]): Prom
   const harness = optional(values, "harness");
   const model = optional(values, "model");
   const compute = optional(values, "compute");
+  const project = optional(values, "project");
   const version = versionNumber("version", optional(values, "version"), usage);
   const result = await run(environment, {
     contract,
+    ...(project === undefined ? {} : { project }),
     ...(version === undefined ? {} : { version }),
     ...(repo === undefined ? {} : { repo }),
     remote: values.remote === true,

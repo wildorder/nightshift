@@ -200,12 +200,12 @@ const liveRunOf = async (deps: ApiDeps, scope: ProgramScope): Promise<Run | unde
   return undefined;
 };
 
-const liveRefusal = (programId: string, runId: string): HttpError =>
-  new HttpError(
-    409,
-    "program_run_live",
-    `program ${programId} already has a live run: ${runId}; nothing was started`,
-  );
+/** 409 `program_run_live`, with `programId` and `liveRunId` in the body for a client to branch on. */
+const liveRefusal = (programId: string, runId: string): ProgramRunLiveError => {
+  const error = new ProgramRunLiveError(programId, runId);
+  error.message = `program ${programId} already has a live run: ${runId}; nothing was started`;
+  return error;
+};
 
 export const planStart = async (
   deps: ApiDeps,

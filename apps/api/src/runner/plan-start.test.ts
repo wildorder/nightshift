@@ -411,6 +411,10 @@ describe("program.start", () => {
     const live = makeRun(w.f, { status: "running", location: "remote" });
     await w.stores.runs.put(live);
     await refused(w, 409, new RegExp(`program_run_live.*${live.runId}`));
+    const response = await start(w);
+    expect(response.body).toMatchObject({
+      error: { code: "program_run_live", programId: w.scope.programId, liveRunId: live.runId },
+    });
   });
 
   it("writes nothing to the stores when the create race is lost to another head", async () => {
@@ -459,6 +463,9 @@ describe("program.start", () => {
     const response = await start(w);
     expect(response.status).toBe(409);
     expect(JSON.stringify(response.body)).toMatch(new RegExp(`program_run_live.*${live.runId}`));
+    expect(response.body).toMatchObject({
+      error: { programId: w.scope.programId, liveRunId: live.runId },
+    });
     expect((await runsOf(w)).map((run) => run.runId)).toEqual([live.runId]);
     expect(w.provisions).toEqual([]);
   });

@@ -6,10 +6,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type LocalControlPlane, startLocalControlPlane } from "@nightshift/api/testing";
+import {
+  type LocalControlPlane,
+  type LocalControlPlaneOptions,
+  startLocalControlPlane,
+} from "@nightshift/api/testing";
 import type { CliEnvironment } from "@nightshift/cli";
 import type { OrgId } from "@nightshift/contracts";
-import type { GitHubAppClient } from "@nightshift/core";
 import {
   createSteppingClock,
   createUlidIdGenerator,
@@ -66,7 +69,9 @@ export interface SignInOptions {
    */
   readonly realTime?: boolean;
   /** The Nightshift GitHub App's answers (P10), for the `org github` verbs. */
-  readonly github?: GitHubAppClient;
+  readonly github?: LocalControlPlaneOptions["github"];
+  /** What provisions a dispatch, for a suite whose run is started on the plane. */
+  readonly dispatcher?: LocalControlPlaneOptions["dispatcher"];
   /** What the operator pastes when a command prompts, in order (P10: a provider key). */
   readonly pastes?: readonly string[];
 }
@@ -83,6 +88,7 @@ export const signIn = async (options: SignInOptions = {}): Promise<Operator> => 
     principal: { kind: "user", userId: SUBJECT as never, activeOrg: orgId },
     clock,
     ...(options.github === undefined ? {} : { github: options.github }),
+    ...(options.dispatcher === undefined ? {} : { dispatcher: options.dispatcher }),
   });
   const pastes = [...(options.pastes ?? [])];
 

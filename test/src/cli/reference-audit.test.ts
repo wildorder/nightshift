@@ -1,22 +1,26 @@
 /**
- * P16 S-02, D-06: `nightshift run --remote` audits the gates on the laptop, at
- * exactly the base it dispatches, with every prerequisite checked on the
- * laptop, after the toolchain check; and the dispatch carries that reference.
+ * P16 S-02, D-06, as A-16 and D-05 now have it: `nightshift run --remote`
+ * establishes nothing on the laptop. It audits no gates, probes no runtime,
+ * checks no prerequisite and runs no process or git command of its own; the
+ * plane starts the run, and the machine establishes its baseline. A local run
+ * still audits the gates and records `gate.red` itself.
  *
- * The real CLI, the real handler, real git with a real `origin`, and real gate
- * processes. Only the dispatch POST is answered here, so no machine is asked
- * for, and `node --version` is the laptop's as a faked process runner says it.
+ * The real CLI and the real handler, with a scripted GitHub and a dispatcher
+ * that provisions nothing. The checkout is real, and the remote case holds it
+ * to a git runner that throws.
  */
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { scriptedGitHubStart } from "@nightshift/api/testing";
 import { type CliEnvironment, createProject, type Exec, runCli } from "@nightshift/cli";
-import type { DispatchInput, ProgramContract } from "@nightshift/contracts";
+import { type DispatchInput, defaultOrgConfig, type ProgramContract } from "@nightshift/contracts";
 import { createFixtures, makeDispatch } from "@nightshift/core";
 import type { GitRunner } from "@nightshift/execution";
 import {
   createFetchTransport,
+  createHttpPlanning,
   createHttpStores,
   type FetchLike,
   staticTokenProvider,
@@ -212,16 +216,75 @@ afterEach(async () => {
 });
 
 describe("remote runs establish their baseline on the remote machine", () => {
-  it("dispatches without laptop gates, prerequisite checks, runtime probes, or reference artifacts", async () => {
-    await rm(token("HP-01"));
-    await writeFile(join(fixture.repo, ".nvmrc"), "24\n");
-    commit("pin remote runtime");
-    git("push", "-q", "origin", PROGRAM_BRANCH);
-    const head = git("rev-parse", PROGRAM_BRANCH);
+  it("starts on the plane without laptop gates, prerequisite checks, runtime probes or git", async () => {
+    // The plane reads the program from GitHub: its repository is one the plane's App grants.
+    const BASE = "a".repeat(40);
+    const REPOSITORY = "wildorder/reference";
+    const gh = scriptedGitHubStart();
+    gh.heads.set(gh.headKey(REPOSITORY, "main"), BASE);
+    gh.files.set(
+      gh.fileKey(REPOSITORY, BASE, "nightshift.config.json"),
+      await readFile(join(fixture.repo, "nightshift.config.json"), "utf8"),
+    );
+    await op.plane.close();
+    op = await signIn({
+      github: {
+        ...gh,
+        branchHead: async (_id: number, repository: string, branch: string) =>
+          gh.heads.get(gh.headKey(repository, branch)),
+        defaultBranch: async () => "main",
+        readToken: async () => ({ token: "t", expiresAt: "2026-09-15T12:00:00.000Z" }),
+      } as never,
+      dispatcher: { provision: async () => undefined } as never,
+    });
+    const created = await createProject(op.environment, { name: "reference-remote" });
+    await op.stores.orgConfigs.put({
+      ...defaultOrgConfig(op.orgId, "2026-09-15T12:00:00.000Z"),
+      version: 1,
+      installations: [
+        {
+          installationId: 1,
+          account: "wildorder",
+          repositories: [REPOSITORY],
+          recordedAt: "2026-09-15T12:00:00.000Z",
+        },
+      ],
+    });
+    const planning = createHttpPlanning({
+      transport: createFetchTransport({
+        endpoint: op.plane.url,
+        tokens: staticTokenProvider("ignored-by-the-local-plane"),
+      }),
+    });
+    const scope = { projectId: created.projectId as never, programId: contract.programId };
+    await planning.putVersion(
+      scope,
+      {
+        contract: {
+          ...contract,
+          projectId: created.projectId as never,
+          repository: {
+            ...contract.repository,
+            url: `https://github.com/${REPOSITORY}`,
+            baseBranch: "main",
+          },
+        },
+        planText: PLAN,
+      },
+      null,
+      PROGRAM,
+    );
+
+    op.out.length = 0;
+    op.err.length = 0;
     const invoked: string[] = [];
-    const environment = remoteEnvironment();
+    const gitCalls: string[][] = [];
+    const environment = remoteEnvironment(async (args) => {
+      gitCalls.push([...args]);
+      throw new Error("no git on the remote path");
+    });
     expect(
-      await cli(
+      await runCli(
         {
           ...environment,
           exec: async (file) => {
@@ -229,22 +292,20 @@ describe("remote runs establish their baseline on the remote machine", () => {
             throw new Error("no local tools");
           },
         },
-        "run",
-        PROGRAM,
-        "--remote",
+        ["run", PROGRAM, "--remote", "--project", created.projectId],
       ),
+      [...op.out, ...op.err].join("\n"),
     ).toBe(0);
     expect(invoked).toEqual([]);
-    expect(dispatched).toHaveLength(1);
-    expect(dispatched[0]?.baseSha).toBe(head);
-    expect(dispatched[0]?.reference).toBeUndefined();
-    expect(dispatched[0]?.toolchain).toBeUndefined();
+    expect(gitCalls).toEqual([]);
+    expect(dispatched).toEqual([]);
     expect(op.err.join("\n")).not.toContain("auditing the gates");
-    const [run] = await runsOf();
+    const [run] = (await op.stores.runs.listByProgram(scope, {})).items;
     expect(run?.location).toBe("remote");
+    expect(op.out[0]).toBe(run?.runId);
     if (run === undefined) throw new Error("no run");
     const events = (
-      await stores().events.listByRun({
+      await op.stores.events.listByRun({
         projectId: run.projectId,
         programId: run.programId,
         runId: run.runId,
