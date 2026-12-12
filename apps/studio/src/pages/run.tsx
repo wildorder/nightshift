@@ -25,6 +25,7 @@ import { Json } from "../components/json.js";
 import { Markdown } from "../components/markdown.js";
 import { PageHeader } from "../components/page-header.js";
 import { ProgramStatusSummary } from "../components/program-status.js";
+import { DispatchControls } from "../components/run/dispatch-controls.js";
 import { GateHealthView } from "../components/run/gate-health.js";
 import { NodeDetail } from "../components/run/node-detail.js";
 import {
@@ -498,6 +499,7 @@ export const RunPage = () => {
           </>
         }
       />
+      <DispatchControls scope={scope} run={r} />
       {runStatus.isError && report !== undefined ? (
         <p role="alert">Could not build the report: {String(runStatus.error)}</p>
       ) : null}

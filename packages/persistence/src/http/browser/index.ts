@@ -13,11 +13,21 @@
  * not a comment.
  */
 export { tokenClaims, tokenExpiry } from "../claims.js";
+export {
+  createHttpDispatchControls,
+  type DispatchControlsClient,
+  type HttpDispatchControlsOptions,
+} from "../dispatch-controls.js";
 export { ControlPlaneError, ControlPlaneUnreachableError, toThrowable } from "../errors.js";
 export {
   createHttpExecutionTokenMinter,
   type HttpExecutionTokenMinterOptions,
 } from "../execution-tokens.js";
+export {
+  createHttpPlanActs,
+  type HttpPlanActsOptions,
+  type PlanActsClient,
+} from "../plan-acts.js";
 export { routes } from "../routes.js";
 export {
   createHttpScopedTokens,

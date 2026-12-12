@@ -902,6 +902,49 @@ later program needs and cannot derive; full account in
   membership for the machine principal and two memberships make the acting org
   unresolvable.
 
+- **The Studio's acts (S-02, D-01/D-04; amends A-15a).** The Studio decides and
+  runs, as a client of the plane and nothing else; every write is a route
+  `authorize` names, user principals only, and no new state surface exists.
+  - Ports: the plan page writes through `planActs` (`createHttpPlanActs`,
+    `packages/persistence/src/http/plan-acts.ts`, re-exported through
+    `@nightshift/persistence/http/browser`): answer, request changes, decline
+    and `start`. The run page's pause/resume/cancel go through `dispatches`
+    (`createHttpDispatchControls`, `.../http/dispatch-controls.ts`). Both are
+    optional on `useStudio()`; without a port the controls are not rendered.
+  - Plan page (`apps/studio/src/pages/plan.tsx`, controls in `plan-controls.tsx`):
+    the latest version's kept conversation panel, an answer form per decision
+    (based on the latest version), and request changes / decline behind a
+    confirm with a note. Each act re-reads the draft, versions, documents and check.
+  - Ratify and run: the control always names its version, the exact latest
+    version it shows, and says who wrote it, including a scoped token's name
+    ("not a person"): the owner approves that version, never "latest". The
+    start carries the tier (default from the contract) and, for planned
+    corrections of irreversible decisions, `confirmIrreversible` listing their
+    decision ids; the run control stays disabled until each is ticked, or while
+    the contract, check, corrected decisions or org config are unread. On
+    success it navigates to `/projects/:p/programs/:g/runs/:runId`.
+  - Cost estimate (`apps/studio/src/lib/plan-start.ts`, `startCost`): the same
+    maths as the CLI: `runHoursOf(contract wall-clock seconds, org compute
+    ceilings)` then `estimateUsd(tier, hours)`, both from `@nightshift/core`;
+    the org's ceilings come from `stores.orgConfigs`, defaults until set.
+  - Run page (`components/run/dispatch-controls.tsx`): offered acts follow the
+    dispatch status, core's `mayResume` and the run status. There is no
+    `paused` status: a pause ends `stopped` with failure code `paused`. The
+    dispatch is polled (`pollMs`) while `requested`, `provisioning` or
+    `stopping`, and only then. A stopped run that cannot be resumed (no
+    retained snapshot) stays cancellable; cancel of a paused run ends it at once,
+    and cancel of a running one answers `stopping` and ends once the machine stops.
+    Cancel asks for a confirm.
+  - Tests: `apps/studio/src/test-support.tsx` (`mountStudio`) supplies memory
+    implementations of `planActs` and `dispatches` over the memory stores,
+    recording start requests (and scripted refusals) and dispatch calls for
+    assertions; `planActs`/`dispatches` mount unless `false`.
+    `test/src/planning/studio-acts.test.ts` runs the same HTTP clients against
+    the local instance (scripted GitHub, recording dispatcher): answers,
+    request changes, decline, token-written-version start, irreversible
+    confirmation, and the dispatch lifecycle (pause, resume, cancel of a paused
+    run). The test project cannot import `apps/studio`; the pages are proven in jsdom.
+
 - **The plane's start (`program.start`, A-75).** `apps/api/src/operations/start.ts`
   is the handler (`POST ${PROGRAM}/starts`); the work is
   `apps/api/src/runner/plan-start.ts` (`planStart`). A user principal only:

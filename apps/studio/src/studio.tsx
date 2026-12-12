@@ -15,6 +15,7 @@ import type {
   ScopedTokenId,
 } from "@nightshift/contracts";
 import type { IdGenerator, ProgramScope, ProjectStores, RunScope } from "@nightshift/core";
+import type { DispatchControlsClient, PlanActsClient } from "@nightshift/persistence/http/browser";
 import { createContext, useContext } from "react";
 import type { Identity } from "./auth/session.js";
 
@@ -60,6 +61,20 @@ export interface Studio {
     create(orgId: OrgId, body: CreateScopedTokenRequest): Promise<CreateScopedTokenResponse>;
     revoke(orgId: OrgId, tokenId: ScopedTokenId): Promise<ScopedToken>;
   };
+  /**
+   * A person's acts on a plan draft (D-01, D-04): the Studio answers a decision,
+   * requests changes, declines, and starts a remote run (the plane ratifies the
+   * version named, makes the branch and dispatches). This amends the read-only
+   * rule for drafts; a refusal is the control plane's `ControlPlaneError`, its
+   * code and message intact. `undefined` when this composition has no such port.
+   */
+  readonly planActs?: PlanActsClient;
+  /**
+   * A run's dispatch controls (D-04): pause, cancel and resume, as the plane
+   * decides them (a pause answers `stopping`, a resume may be refused with
+   * `cannot_resume`). `undefined` when this composition has no such port.
+   */
+  readonly dispatches?: DispatchControlsClient;
   /** How often a live run's page asks for new events (D-P11-05). */
   readonly pollMs?: number;
 }

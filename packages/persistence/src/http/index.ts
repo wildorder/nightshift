@@ -17,6 +17,11 @@ export {
   type UploadFetch,
 } from "./artifact-bodies.js";
 export {
+  createHttpDispatchControls,
+  type DispatchControlsClient,
+  type HttpDispatchControlsOptions,
+} from "./dispatch-controls.js";
+export {
   ControlPlaneError,
   ControlPlaneUnreachableError,
   toThrowable,
@@ -25,6 +30,11 @@ export {
   createHttpExecutionTokenMinter,
   type HttpExecutionTokenMinterOptions,
 } from "./execution-tokens.js";
+export {
+  createHttpPlanActs,
+  type HttpPlanActsOptions,
+  type PlanActsClient,
+} from "./plan-acts.js";
 export {
   createHttpPlanning,
   type DiscoveredPrerequisite,
