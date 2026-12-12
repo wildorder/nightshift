@@ -70,6 +70,7 @@ describe("the run page's dispatch controls", () => {
             code: "paused",
             message: "paused by the operator",
           } as never,
+          cleanup: { volumeDeleted: true, failures: [] },
         }),
       ),
     );
@@ -128,5 +129,69 @@ describe("the run page's dispatch controls", () => {
     const alert = await within(screen.getByLabelText("Dispatch controls")).findByRole("alert");
     expect(alert.textContent).toContain("cannot_resume");
     expect(alert.textContent).toContain("retention");
+  });
+
+  it("waits for a late snapshot after stopped and then offers Resume, without a remount", async () => {
+    const user = userEvent.setup();
+    const m = await open(seedRun((f) => makeDispatch(f, { status: "running" })));
+    await user.click(await screen.findByRole("button", { name: "Pause" }));
+    expect(await screen.findByText("stopping…")).toBeTruthy();
+    const stopping = await current(m);
+    await m.stores.dispatches.put({ ...stopping, status: "stopped" } as Dispatch);
+    expect(await screen.findByText(/waiting for the machine's snapshot/)).toBeTruthy();
+    expect(screen.queryByText(/no snapshot was retained/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    // Polling goes on: the reconciler records the snapshot later.
+    await new Promise((r) => setTimeout(r, 80));
+    const stopped = await current(m);
+    await m.stores.dispatches.put({
+      ...stopped,
+      cleanup: { ...stopped.cleanup, snapshotId: "snap-1", snapshotTakenAt: m.studio.now() },
+    } as Dispatch);
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(screen.queryByText(/waiting for the machine's snapshot/)).toBeNull();
+  });
+
+  it("picks up a running dispatch that the plane fails", async () => {
+    const m = await open(seedRun((f) => makeDispatch(f, { status: "running" })));
+    expect(await screen.findByText("running")).toBeTruthy();
+    const d = await current(m);
+    await m.stores.dispatches.put({
+      ...d,
+      status: "failed",
+      cleanup: { volumeDeleted: true, failures: [] },
+    } as Dispatch);
+    expect(await screen.findByText("failed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  });
+
+  it("offers Resume for a failed dispatch with a retained snapshot", async () => {
+    const user = userEvent.setup();
+    const m = await open(
+      seedRun((f) =>
+        makeDispatch(f, {
+          status: "failed",
+          cleanup: {
+            volumeDeleted: false,
+            failures: [],
+            snapshotId: "snap-1",
+            snapshotTakenAt: "2026-09-28T11:00:00.000Z",
+          },
+        }),
+      ),
+    );
+    await user.click(await screen.findByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(m.dispatchCalls.map((c) => c.kind)).toEqual(["resume"]));
+  });
+
+  it("shows the reason and keeps Cancel for a failed dispatch with no snapshot", async () => {
+    await open(
+      seedRun((f) =>
+        makeDispatch(f, { status: "failed", cleanup: { volumeDeleted: true, failures: [] } }),
+      ),
+    );
+    expect(await screen.findByText(/no snapshot was retained/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel run" })).toBeTruthy();
   });
 });

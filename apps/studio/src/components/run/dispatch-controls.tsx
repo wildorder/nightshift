@@ -6,7 +6,7 @@
  * stays cancellable, as the plane ends it at once.
  */
 import type { DispatchStatus, Run } from "@nightshift/contracts";
-import { isRunTerminal, mayResume, type RunScope } from "@nightshift/core";
+import { isDispatchTerminal, isRunTerminal, mayResume, type RunScope } from "@nightshift/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -26,11 +26,6 @@ const LIVE: ReadonlySet<DispatchStatus> = new Set([
   "ready",
   "running",
 ]);
-const TRANSITIONAL: ReadonlySet<DispatchStatus> = new Set([
-  "requested",
-  "provisioning",
-  "stopping",
-]);
 
 type Act = "pause" | "cancel" | "resume";
 
@@ -48,15 +43,22 @@ export const DispatchControls = ({
   readonly run: Run;
 }) => {
   const { stores, dispatches, pollMs, now } = useStudio();
+  const runEnded = isRunTerminal(run.status);
   const client = useQueryClient();
   const [confirming, setConfirming] = useState(false);
   const dispatch = useQuery({
     queryKey: ["dispatch", scope.runId],
     queryFn: async () => (await stores.dispatches.get(scope)) ?? null,
     enabled: dispatches !== undefined,
+    // Follow the dispatch while the run is live, whatever its status, and
+    // while a settled dispatch's cleanup (its snapshot) is still being done.
     refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status !== undefined && TRANSITIONAL.has(status) ? (pollMs ?? DEFAULT_POLL_MS) : false;
+      const data = query.state.data;
+      const settled =
+        data === undefined ||
+        data === null ||
+        (isDispatchTerminal(data.status) && data.cleanup.volumeDeleted);
+      return runEnded && settled ? false : (pollMs ?? DEFAULT_POLL_MS);
     },
   });
   const act = useMutation({
@@ -75,9 +77,11 @@ export const DispatchControls = ({
   const d = dispatch.data;
   if (dispatches === undefined || d === undefined || d === null) return null;
   const busy = act.isPending;
-  const runEnded = isRunTerminal(run.status);
   const stopping = d.status === "stopping";
-  const resumable = d.status === "stopped" ? mayResume(d, Date.parse(now())) : undefined;
+  const settledDispatch = isDispatchTerminal(d.status);
+  const resumable = settledDispatch ? mayResume(d, Date.parse(now())) : undefined;
+  const snapshotPending =
+    settledDispatch && !d.cleanup.volumeDeleted && d.cleanup.snapshotId === undefined;
   const canResume = resumable?.ok === true && !runEnded;
   const machineLive = d.status !== "stopped" && d.status !== "failed";
 
@@ -116,7 +120,9 @@ export const DispatchControls = ({
           </Button>
         )}
       </div>
-      {resumable !== undefined && !resumable.ok && !runEnded ? (
+      {snapshotPending && !runEnded ? (
+        <p className="text-muted-foreground">waiting for the machine's snapshot…</p>
+      ) : resumable !== undefined && !resumable.ok && !runEnded ? (
         <p className="text-muted-foreground">Cannot resume: {resumable.reason}</p>
       ) : null}
       {act.isError ? (
