@@ -21,6 +21,7 @@ import {
   PlanDraftActBodySchema,
   PlanDraftAnswerBodySchema,
   type PlanDraftCheck,
+  type PlanDraftPutVersionBody,
   PlanDraftPutVersionBodySchema,
   PlanDraftRequestChangesBodySchema,
   type PlanDraftVersion,
@@ -81,7 +82,7 @@ const documentRef = async (
 };
 
 /** The contract as JSON, or the reasons it is not a contract. */
-const parseContract = (
+export const parseContract = (
   text: string,
 ):
   | { readonly ok: true; readonly contract: ProgramContract }
@@ -139,7 +140,10 @@ const versionResponse = async (
   body: { version, check: await checkOf(deps, scope, version) },
 });
 
-const requireDraft = async (stores: NightshiftStores, scope: ProgramScope): Promise<PlanDraft> => {
+export const requireDraft = async (
+  stores: NightshiftStores,
+  scope: ProgramScope,
+): Promise<PlanDraft> => {
   const draft = await stores.planDrafts.get(scope.projectId, scope.programId);
   if (draft === undefined) {
     throw new HttpError(404, "not_found", `program ${scope.programId} has no plan draft`);
@@ -147,7 +151,7 @@ const requireDraft = async (stores: NightshiftStores, scope: ProgramScope): Prom
   return draft;
 };
 
-const requireVersion = async (
+export const requireVersion = async (
   stores: NightshiftStores,
   scope: ProgramScope,
   version: number,
@@ -240,6 +244,17 @@ const assertNameFree = async (
 export const putPlanDraftVersion: Handler = async ({ deps, request, params, principal }) => {
   const body = parseBody(PlanDraftPutVersionBodySchema, request.body);
   const scope = programScopeFrom(params);
+  const version = await writePlanDraftVersion(deps, scope, body, principal);
+  return versionResponse(deps, scope, version, 201);
+};
+
+/** Appends the next version from uploaded documents, authored by `principal`. */
+export const writePlanDraftVersion = async (
+  deps: ApiDeps,
+  scope: ProgramScope,
+  body: PlanDraftPutVersionBody,
+  principal: Principal,
+): Promise<PlanDraftVersion> => {
   await requireProject(deps.stores, scope.projectId);
 
   const contract = await documentRef(deps, scope, "contract", body.contractSha256);
@@ -299,7 +314,7 @@ export const putPlanDraftVersion: Handler = async ({ deps, request, params, prin
         at,
       }).draft,
   );
-  return versionResponse(deps, scope, version, 201);
+  return version;
 };
 
 /**
@@ -505,7 +520,7 @@ export const ratifyDraftVersion = async (
   return writeRatification(deps, prepared);
 };
 
-const readAllVersions = async (
+export const readAllVersions = async (
   stores: NightshiftStores,
   scope: ProgramScope,
 ): Promise<PlanDraftVersion[]> => {
