@@ -22,23 +22,20 @@ import type {
   CommitSha,
   ExecutionNode,
   ProgramContract,
-  Run,
 } from "@nightshift/contracts";
 import {
-  buildTree,
-  descendantsOf,
+  carriedStrandsOf,
   isPlanned,
   type Page,
   type PageRequest,
   type ProjectStores,
   strandAttempts,
   strandOutcomes,
-  strandsOf,
 } from "@nightshift/core";
 import type { StrandContinuation } from "@nightshift/harness";
 import type { ExecutionEnvironment } from "./environment.js";
 import { type GitRunner, git, tryGit, tryRevParse } from "./git/index.js";
-import { landedJobCommits, mergeHeadIntoStrand, strandBranch } from "./strand.js";
+import { mergeHeadIntoStrand, strandBranch } from "./strand.js";
 
 export interface CarryOverEnvironment {
   readonly stores: ProjectStores;
@@ -76,99 +73,17 @@ const isOnBase = async (
   (await tryGit(git, ["merge-base", "--is-ancestor", commit, base], { cwd: repoPath })).exitCode ===
   0;
 
-/** True when every commit is the base or one of its ancestors. */
-const allOnBase = async (
-  git: GitRunner,
-  input: CarryOverInput,
-  commits: readonly string[],
-): Promise<boolean> => {
-  for (const commit of commits) {
-    if (!(await isOnBase(git, input.repoPath, commit, input.baseCommit))) return false;
-  }
-  return true;
-};
-
-/** What one strand landed in `run`: the commits of the jobs under its latest attempt that reached the branch. */
-const landedBy = (
-  nodes: readonly ExecutionNode[],
-  strandNode: ExecutionNode,
-): readonly CommitSha[] => {
-  const tree = buildTree(nodes);
-  const subtree = [strandNode.executionNodeId, ...descendantsOf(tree, strandNode.executionNodeId)]
-    .map((id) => tree.nodes.get(id))
-    .filter((node): node is ExecutionNode => node !== undefined);
-  return landedJobCommits(subtree);
-};
-
-/** One earlier run's finished strands, as they would carry: the run's own, or what it carried itself. */
-const finishedIn = async (
-  stores: ProjectStores,
-  program: ProgramContract,
-  run: Run,
-): Promise<readonly CarriedStrand[]> => {
-  const scope = { projectId: run.projectId, programId: run.programId, runId: run.runId };
-  const nodes = await everyPage((page) => stores.executionNodes.listByRun(scope, page));
-  const jobs = await everyPage((page) => stores.jobContracts.listByRun(scope, page));
-  const strandOfJob = new Map(
-    jobs.flatMap((job) => (job.strandId === undefined ? [] : [[job.jobContractId, job.strandId]])),
-  );
-  const outcomes = strandOutcomes(strandAttempts(nodes, strandOfJob), run.carriedStrands ?? []);
-  return strandsOf(program).flatMap((strand): CarriedStrand[] => {
-    if (outcomes[strand.id] !== "succeeded") return [];
-    const attempts = nodes
-      .filter(
-        (node) => node.jobContractId !== null && strandOfJob.get(node.jobContractId) === strand.id,
-      )
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    const latest = attempts.at(-1);
-    if (latest === undefined) {
-      // Not built here: carried into this run, so it carries on as it came.
-      const inherited = run.carriedStrands?.find((carried) => carried.strandId === strand.id);
-      return inherited === undefined ? [] : [inherited];
-    }
-    return [{ strandId: strand.id, fromRunId: run.runId, landed: [...landedBy(nodes, latest)] }];
-  });
-};
-
 /**
- * The strands a new run of `program` need not build, in the plan's order.
- * Earlier runs are read newest first, so a strand finished twice carries from
- * its latest success.
+ * The strands a new run of `program` need not build, in the plan's order: the
+ * core rule over the records, answered against the local clone's base commit.
  */
 export const carriedStrandsFor = async (
   environment: CarryOverEnvironment,
   input: CarryOverInput,
-): Promise<readonly CarriedStrand[]> => {
-  const { program } = input;
-  if (!isPlanned(program) || program.planHash === undefined) return [];
-  const runs = [
-    ...(await everyPage((page) =>
-      environment.stores.runs.listByProgram(
-        { projectId: program.projectId, programId: program.programId },
-        page,
-      ),
-    )),
-  ].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-
-  const carried = new Map<string, CarriedStrand>();
-  for (const run of runs) {
-    const root = await environment.stores.executionNodes.get(
-      { projectId: run.projectId, programId: run.programId, runId: run.runId },
-      run.rootNodeId,
-    );
-    if (root?.plan?.planHash !== program.planHash) continue;
-    for (const candidate of await finishedIn(environment.stores, program, run)) {
-      if (carried.has(candidate.strandId)) continue;
-      if (await allOnBase(environment.git, input, candidate.landed)) {
-        carried.set(candidate.strandId, candidate);
-      }
-    }
-  }
-  return strandsOf(program).flatMap((strand) => {
-    const found = carried.get(strand.id);
-    return found === undefined ? [] : [found];
-  });
-};
+): Promise<readonly CarriedStrand[]> =>
+  carriedStrandsOf(environment.stores, { program: input.program }, (commit) =>
+    isOnBase(environment.git, input.repoPath, commit, input.baseCommit),
+  );
 
 /** Where an earlier run's strand branch can be read: this clone's, or the remote's (A-60). */
 const headOfBranch = async (
