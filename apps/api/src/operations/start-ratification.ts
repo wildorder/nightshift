@@ -52,7 +52,7 @@ export interface PreparedStartRatification {
   readonly version: number;
   /** The config adds something the stored version lacks, so `commit` writes a version first. */
   readonly enriched: boolean;
-  /** This plan hash is already ratified: `commit` writes nothing. */
+  /** The program already holds this plan hash ratified: `commit` writes nothing unless `enriched`, when it still records the draft version and its ratification. */
   readonly alreadyRatified: boolean;
   /** The confirmations of irreversible corrections to record on the run. */
   readonly confirmations: readonly Decision[];
@@ -174,7 +174,9 @@ export const prepareStartRatification = async (
         `version ${read} is no longer the latest (version ${now.latestVersion}); nothing was ratified`,
       );
     }
-    if (alreadyRatified) return prepared.body;
+    // Already ratified and nothing to add: a no-op. An enriched start still appends
+    // and ratifies its draft version; only the program-record write is then a no-op.
+    if (alreadyRatified && !enriched) return prepared.body;
 
     if (enriched) {
       const bytes = new TextEncoder().encode(`${JSON.stringify(merged, null, 2)}\n`);

@@ -333,6 +333,39 @@ describe("commit", () => {
     expect(await snapshot(w)).toBe(before);
   });
 
+  it("appends and ratifies the enriched version even when its hash is already ratified", async () => {
+    const w = await setup();
+    await put(w, contractOf(w, { secrets: ["NPM_TOKEN"] }), null);
+    const first = await (await prepare(w)).commit();
+    await put(w, contractOf(w), 1);
+    const prepared = await prepare(w, { config: configOf({ secrets: ["NPM_TOKEN"] }) });
+    expect(prepared.enriched).toBe(true);
+    expect(prepared.alreadyRatified).toBe(true);
+    expect(prepared.planHash).toBe(first.planHash);
+    expect(prepared.version).toBe(3);
+    const ratified = await prepared.commit();
+    expect(ratified).toEqual(first);
+    const { projectId, programId } = w.scope;
+    const third = await w.deps.stores.planDrafts.getVersion(projectId, programId, 3);
+    expect(third?.author).toEqual(w.user);
+    expect(third?.planHash).toBe(prepared.planHash);
+    const draft = await w.deps.stores.planDrafts.get(projectId, programId);
+    expect(draft).toMatchObject({ state: "ratified", latestVersion: 3 });
+    expect(draft?.acts.at(-1)).toMatchObject({ kind: "ratified", version: 3 });
+  });
+
+  it("leaves a non-enriched already-ratified latest version as a no-op reporting it", async () => {
+    const w = await setup();
+    await put(w, contractOf(w), null);
+    await (await prepare(w)).commit();
+    const again = await prepare(w, { config: configOf() });
+    expect(again.enriched).toBe(false);
+    expect(again.version).toBe(1);
+    const before = await snapshot(w);
+    await again.commit();
+    expect(await snapshot(w)).toBe(before);
+  });
+
   it.each([
     ["not enriched", false],
     ["enriched", true],

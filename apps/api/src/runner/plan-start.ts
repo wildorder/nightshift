@@ -458,7 +458,7 @@ export const planStart = async (
       runId,
       version: prepared.version,
       planHash: prepared.planHash,
-      ratified: !prepared.alreadyRatified,
+      ratified: !prepared.alreadyRatified || prepared.enriched,
       branch: { name: branchName, head: base, created },
       baseSha: base,
       carriedStrands: [...carriedStrands],
