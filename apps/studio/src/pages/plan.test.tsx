@@ -164,7 +164,8 @@ describe("the plan page", () => {
     expect(screen.getByText("Ready")).toBeTruthy();
     expect(await screen.findByText("Body of plan two.")).toBeTruthy();
     expect(screen.getByText(/ready for you/)).toBeTruthy();
-    expect(screen.getByText(/nightshift plan/)).toBeTruthy();
+    expect(screen.queryByText(/nightshift plan/)).toBeNull();
+    expect(screen.queryByText(/only reads/)).toBeNull();
   });
 
   it("shows each reason of a check that is not ready", async () => {
@@ -312,12 +313,13 @@ describe("the plan page", () => {
     expect(screen.getByText("Ready")).toBeTruthy();
   });
 
-  it("renders no control that changes a draft, and writes nothing", async () => {
+  it("without the planActs port renders no control that changes a draft, and writes nothing", async () => {
     const writes = vi.fn();
     await mountStudio(seedDraft, {
       at: planPath,
       documents: documents(f0),
       checks: { 2: READY },
+      planActs: false,
       serve: (seeded) => ({
         ...seeded,
         planDrafts: {
