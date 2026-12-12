@@ -159,6 +159,7 @@ export const run = async (environment: CliEnvironment, options: RunOptions): Pro
       attended: options.attended === true,
       ...(options.version === undefined ? {} : { version: options.version }),
       remote: options.remote,
+      ...(options.project === undefined ? {} : { projectGiven: true }),
       ...(options.compute === undefined ? {} : { compute: options.compute }),
       ...(options.push === undefined ? {} : { push: options.push }),
       ...(options.harness === undefined ? {} : { harness: options.harness }),

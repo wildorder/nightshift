@@ -8,6 +8,7 @@ import {
   isGeneratedEndpoint,
   studioHostnameFor,
   studioPlanUrlFor,
+  studioRunUrlFor,
 } from "./hostnames.js";
 
 describe("stage defaults (D-P3-18)", () => {
@@ -40,6 +41,9 @@ describe("the Studio address", () => {
     expect(studioHostnameFor("dev")).toBe("studio.dev.nightshift.wildorder.dev");
     expect(studioPlanUrlFor("dev", { projectId: "proj_1", programId: "prog_2" })).toBe(
       "https://studio.dev.nightshift.wildorder.dev/projects/proj_1/programs/prog_2/plan",
+    );
+    expect(studioRunUrlFor("dev", { projectId: "P", programId: "G", runId: "R" })).toBe(
+      "https://studio.dev.nightshift.wildorder.dev/projects/P/programs/G/runs/R",
     );
   });
 });

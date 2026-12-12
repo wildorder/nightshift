@@ -71,3 +71,10 @@ export const studioPlanUrlFor = (
   scope: { readonly projectId: string; readonly programId: string },
 ): string =>
   `https://${studioHostnameFor(stage)}/projects/${scope.projectId}/programs/${scope.programId}/plan`;
+
+/** The Studio's page of one run of a program (`apps/studio/src/app.tsx`). */
+export const studioRunUrlFor = (
+  stage: string,
+  scope: { readonly projectId: string; readonly programId: string; readonly runId: string },
+): string =>
+  `https://${studioHostnameFor(stage)}/projects/${scope.projectId}/programs/${scope.programId}/runs/${scope.runId}`;

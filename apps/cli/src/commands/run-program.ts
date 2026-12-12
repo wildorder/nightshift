@@ -77,6 +77,7 @@ import {
 } from "@nightshift/persistence/http";
 import type { CliEnvironment } from "../environment.js";
 import { UsageError } from "../failures.js";
+import { studioRunUrlFor } from "../hostnames.js";
 import { checkOutProgramBranch, ensureProgramBranch } from "../program-branch.js";
 import type { ProgramSource } from "../program-source.js";
 import type { Session } from "../session.js";
@@ -128,6 +129,8 @@ export interface RunProgramOptions {
   /** P10: dispatch the run to a machine of its own instead of orchestrating here. */
   readonly remote?: boolean;
   readonly compute?: string;
+  /** `--project` named the project: it did not come from a checkout, so `remote status` is not at hand. */
+  readonly projectGiven?: boolean;
   /** False, as `--no-push` asks: refuse an unpushed program branch rather than push it. */
   readonly push?: boolean;
 }
@@ -546,6 +549,8 @@ const startUnlessLive = async <T>(
   files: ProgramSource,
   planHashOf: () => Promise<string | undefined>,
   start: () => Promise<T>,
+  /** Where the cancellation notice goes; a remote run holds it until its run id is out. */
+  say: (line: string) => void = (line) => environment.out(line),
 ): Promise<T | undefined> => {
   let refusal: ProgramRunLiveError;
   try {
@@ -559,7 +564,7 @@ const startUnlessLive = async <T>(
   if (live.kind === "superseded") {
     // A paused run of an earlier plan cannot be resumed into this one: it
     // ends, and this run continues what it left unlanded (A-60).
-    environment.out(live.says);
+    say(live.says);
     await send(session.transport, {
       method: "POST",
       path: routes.dispatchCancel(live.scope),
@@ -630,6 +635,7 @@ const runRemote = async (
       : { confirmIrreversible: [...options.confirmIrreversible] }),
   };
   let started: StartProgramResponse | undefined;
+  const notices: string[] = [];
   try {
     started = await startUnlessLive(
       environment,
@@ -637,6 +643,7 @@ const runRemote = async (
       files,
       () => planHashOfVersion(session, files, version),
       () => createHttpPlanning({ transport: session.transport }).start(files.scope, request),
+      (line) => notices.push(line),
     );
   } catch (error) {
     if (!(error instanceof ControlPlaneError)) throw error;
@@ -645,19 +652,29 @@ const runRemote = async (
   }
   if (started === undefined) return refused;
   environment.out(started.runId);
+  for (const notice of notices) environment.out(notice);
   sayCarried(environment, started);
   environment.out(
     `started version ${started.version} on ${started.branch.created ? "new" : "existing"} branch ` +
       `${started.branch.name} at ${started.baseSha.slice(0, 12)}`,
   );
+  const runScope = { ...files.scope, runId: started.runId as RunScope["runId"] };
+  const studio =
+    session.hostedStage === undefined ? undefined : studioRunUrlFor(session.hostedStage, runScope);
+  if (studio !== undefined) environment.out(`studio  ${studio}`);
+  const where =
+    options.projectGiven === true
+      ? `the run can be watched from the Studio${studio === undefined ? "" : ` (${studio})`} or with ` +
+        `\`nightshift remote status ${files.id}\` from a checkout of the repository`
+      : `\`nightshift remote status ${files.id}\` shows it`;
   environment.out(
     `dispatch ${started.dispatch.status} on ${started.tier}: the machine is being provisioned. You wait here ` +
-      `until it has prepared the environment and recorded its gate baseline; \`nightshift remote status ${files.id}\` ` +
-      "shows it from anywhere, and Ctrl-C detaches while the machine carries on.",
+      `until it has prepared the environment and recorded its gate baseline; ${where}, ` +
+      "and Ctrl-C detaches while the machine carries on.",
   );
   const exitCode = await watchDispatch(environment, session, {
     program: files.id,
-    scope: { ...files.scope, runId: started.runId as RunScope["runId"] },
+    scope: runScope,
   });
   return { started: undefined, remoteStart: started, exitCode };
 };

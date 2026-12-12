@@ -150,8 +150,14 @@ describe("nightshift run --remote carries the owner's yes", () => {
 
   const remote = async (
     version: { version: number; author: unknown },
-    options: { version?: number; compute?: string } = {},
-    answer: { status: number; body: unknown } = { status: 201, body: response },
+    options: { version?: number; compute?: string; projectGiven?: boolean } = {},
+    answer:
+      | { status: number; body: unknown }
+      | ((request: { method: string; path: string }) => { status: number; body: unknown }) = {
+      status: 201,
+      body: response,
+    },
+    extra: Record<string, unknown> = {},
   ) => {
     const created = await createTestEnvironment({
       git: async () => {
@@ -164,9 +170,10 @@ describe("nightshift run --remote carries the owner's yes", () => {
     const sent: { method: string; path: string; body?: unknown }[] = [];
     const session = {
       stores: {},
+      ...extra,
       transport: async (request: { method: string; path: string; body?: unknown }) => {
         sent.push(request);
-        return answer;
+        return typeof answer === "function" ? answer(request) : answer;
       },
     } as unknown as Session;
     mocks.watchDispatch.mockResolvedValue(0);
@@ -183,7 +190,7 @@ describe("nightshift run --remote carries the owner's yes", () => {
       } as never,
       { repoPath: created.environment.cwd, attended: false, remote: true, ...options },
     );
-    return { result, created, sent };
+    return { result, created, sent, contract };
   };
 
   it("sends one start for the latest version, prints the run id first, and watches", async () => {
@@ -192,7 +199,9 @@ describe("nightshift run --remote carries the owner's yes", () => {
     expect(sent[0]?.path).toMatch(/\/starts$/);
     expect(sent[0]?.body).toEqual({ version: 2 });
     expect(created.out[0]).toBe(response.runId);
-    expect(created.out.join("\n")).toContain("nightshift remote status fixture");
+    expect(created.out.join("\n")).toContain("`nightshift remote status fixture` shows it");
+    expect(created.out.join("\n")).not.toContain("from anywhere");
+    expect(created.out.join("\n")).not.toContain("studio  ");
     expect(mocks.watchDispatch).toHaveBeenCalledTimes(1);
     expect(result.exitCode).toBe(0);
   });
@@ -226,5 +235,75 @@ describe("nightshift run --remote carries the owner's yes", () => {
     expect(created.err).toContain("the plan is not ready: no strands");
     expect(created.out).toEqual([]);
     expect(mocks.watchDispatch).not.toHaveBeenCalled();
+  });
+
+  it("with --project, does not offer `remote status` as if it worked here, and links the Studio run when hosted", async () => {
+    const { created, contract } = await remote(
+      { version: 2, author },
+      { projectGiven: true },
+      undefined,
+      { hostedStage: "dev" },
+    );
+    const said = created.out.join("\n");
+    expect(said).toContain(
+      `studio  https://studio.dev.nightshift.wildorder.dev/projects/${contract.projectId}/programs/${contract.programId}/runs/${response.runId}`,
+    );
+    expect(said).toContain("from a checkout of the repository");
+    expect(said).not.toContain("`nightshift remote status fixture` shows it");
+    expect(said).not.toContain("from anywhere");
+  });
+
+  it("with --project and no hosted stage, still drops the unusable hint and prints no Studio link", async () => {
+    const { created } = await remote({ version: 2, author }, { projectGiven: true });
+    const said = created.out.join("\n");
+    expect(said).not.toContain("studio  ");
+    expect(said).toContain("can be watched from the Studio or with");
+  });
+
+  it("prints the run id first when a superseded paused run is cancelled and the start retried, the notice after", async () => {
+    let starts = 0;
+    const f = createFixtures();
+    const earlier = "b".repeat(64);
+    const { created, sent, result } = await remote(
+      { version: 2, author, planHash: "a".repeat(64) } as never,
+      {},
+      (request) => {
+        if (!request.path.endsWith("/starts")) return { status: 200, body: {} };
+        starts += 1;
+        return starts === 1
+          ? {
+              status: 409,
+              body: {
+                error: {
+                  code: "program_run_live",
+                  message: "live",
+                  programId: f.scope.programId,
+                  liveRunId: "run_OLD",
+                },
+              },
+            }
+          : { status: 201, body: response };
+      },
+      {
+        stores: {
+          runs: { get: async () => makeRun(f, { status: "running", location: "remote" }) },
+          dispatches: { get: async () => makeDispatch(f, { status: "stopped" }) },
+          executionNodes: {
+            get: async () =>
+              makeRootNode(f, {
+                plan: {
+                  planHash: earlier as never,
+                  planDocument: { uri: "s3://plans/plan.md", sha256: "b".repeat(64), sizeBytes: 4 },
+                },
+              }),
+          },
+        },
+      },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(starts).toBe(2);
+    expect(sent.some((request) => request.path.endsWith("/cancel"))).toBe(true);
+    expect(created.out[0]).toBe(response.runId);
+    expect(created.out[1]).toContain("was paused under an earlier plan; it is cancelled");
   });
 });

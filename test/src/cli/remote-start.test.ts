@@ -239,7 +239,8 @@ describe("nightshift run {id} --remote, carried out by the plane", () => {
     const [run] = runs;
     expect(run?.location).toBe("remote");
     expect(op.out[0]).toBe(run?.runId);
-    expect(op.out.join("\n")).toContain(`nightshift remote status ${NAME}`);
+    expect(op.out.join("\n")).not.toContain(`\`nightshift remote status ${NAME}\` shows it`);
+    expect(op.out.join("\n")).toContain("from a checkout of the repository");
     expect(gh.refCreates).toEqual([{ repository: REPOSITORY, branch: BRANCH, sha: BASE }]);
     const dispatch = await op.stores.dispatches.get({
       projectId: f.scope.projectId,

@@ -189,7 +189,10 @@ describe("nightshift run {id} --remote", () => {
     expect(op.out[0]).toBe(run?.runId);
     const said = op.out.join("\n");
     expect(said).toContain("started version 1 on new branch program/fixture");
-    expect(said).toContain(`nightshift remote status ${NAME}`);
+    // Started with --project, so the checkout-only `remote status` is not offered as working here.
+    expect(said).not.toContain(`\`nightshift remote status ${NAME}\` shows it`);
+    expect(said).not.toContain("from anywhere");
+    expect(said).toContain("from a checkout of the repository");
     expect(provisions).toEqual([run?.runId]);
     expect(gh.refCreates).toEqual([{ repository: REPOSITORY, branch: BRANCH, sha: BASE }]);
   });
