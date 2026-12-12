@@ -47,6 +47,7 @@ const EXPECTED: Readonly<Record<Operation, ExecutionAccess>> = {
   "program.put": "forbidden",
   "program.get": "own_program",
   "program.ratify": "forbidden",
+  "program.start": "forbidden",
   "program.createPlanUploadUrl": "forbidden",
   "program.getPlanDocument": "forbidden",
   "prerequisite.list": "own_program",

@@ -28,11 +28,14 @@ import {
   ProgramContractSchema,
   pageResponseSchema,
   type RunId,
+  type StartProgramRequest,
+  type StartProgramResponse,
 } from "@nightshift/contracts";
 import { normalizePlanText, type ProgramScope, planHash } from "@nightshift/core";
 import type { UploadFetch } from "./artifact-bodies.js";
 import { ControlPlaneError, toThrowable } from "./errors.js";
 import { routes } from "./routes.js";
+import { startProgram } from "./start.js";
 import { send, type Transport } from "./transport.js";
 
 export const sha256Hex = (input: string | Uint8Array): string =>
@@ -90,6 +93,8 @@ export interface PlanningClient {
   decline(scope: ProgramScope, version: number, note?: string): Promise<PlanDraft>;
   /** Ratifies the latest version by its plan hash: the plane ratifies the documents it holds. */
   ratifyVersion(scope: ProgramScope, planHash: string): Promise<ProgramContract>;
+  /** Starts a run of the program on the plane alone (`program.start`): ratifies, branches, dispatches. */
+  start(scope: ProgramScope, request?: StartProgramRequest): Promise<StartProgramResponse>;
   /** The ratified document, by its hash. `undefined` when the control plane holds none. */
   planDocument(scope: ProgramScope, sha256: string): Promise<PlanDocumentResponse | undefined>;
   prerequisites(scope: ProgramScope): Promise<readonly Prerequisite[]>;
@@ -308,6 +313,8 @@ export const createHttpPlanning = (options: HttpPlanningOptions): PlanningClient
           body: { planHash },
         }),
       ),
+
+    start: (scope, request) => startProgram(transport, scope, request),
 
     planDocument: async (scope, sha256) => {
       const response = await transport({ method: "GET", path: routes.planDocument(scope, sha256) });

@@ -27,6 +27,8 @@ import {
   type ExecutionAccess,
   type Operation,
   PLANNER_ACCESS,
+  READ_OPERATIONS,
+  SCOPED_ACCESS_BY_ROLE,
 } from "./authorize.js";
 import { EXECUTION_NODE_STATUSES } from "./transitions.js";
 
@@ -205,6 +207,7 @@ const EXPECTED_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   "program.put": "forbidden",
   "program.get": "forbidden",
   "program.ratify": "forbidden",
+  "program.start": "forbidden",
   "program.createPlanUploadUrl": "forbidden",
   "program.getPlanDocument": "forbidden",
   "prerequisite.list": "own_program",
@@ -546,6 +549,7 @@ describe("an execution principal", () => {
   it("can write nothing of a plan: not a ratification, a document or a prerequisite (P7)", () => {
     for (const operation of [
       "program.ratify",
+      "program.start",
       "program.createPlanUploadUrl",
       "prerequisite.put",
     ] as const) {
@@ -848,6 +852,27 @@ describe("a scoped planner token (S-01, D-01)", () => {
     expect(authorize(user, "scopedToken.create", { orgId: ORG_B })).toMatchObject({
       allowed: false,
     });
+  });
+
+  it("decides program.start for a person exactly as program.ratify, and refuses every scoped role", () => {
+    for (const target of [{ orgId: ORG_A }, { orgId: ORG_B }, {}]) {
+      const start = authorize(user, "program.start", target);
+      const ratify = authorize(user, "program.ratify", target);
+      expect(start.allowed).toBe(ratify.allowed);
+      if (!start.allowed && !ratify.allowed) expect(start.reason).toBe(ratify.reason);
+    }
+    expect(authorize(user, "program.start", { orgId: ORG_A })).toEqual({ allowed: true });
+    expect(authorize(user, "program.start", { orgId: ORG_B })).toMatchObject({
+      reason: "wrong_org",
+    });
+    for (const table of Object.values(SCOPED_ACCESS_BY_ROLE)) {
+      expect(table["program.start"]).toBe("forbidden");
+    }
+    expect(authorize(scoped, "program.start", live)).toMatchObject({
+      allowed: false,
+      reason: "scoped_forbidden_operation",
+    });
+    expect(READ_OPERATIONS.has("program.start")).toBe(false);
   });
 
   it("refuses a token record's state before the table", () => {
