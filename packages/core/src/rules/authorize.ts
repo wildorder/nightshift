@@ -73,6 +73,8 @@ export type Operation =
   | "program.get"
   // Planning (P7): ratification, the plan document, human prerequisites.
   | "program.ratify"
+  // A person's act, as ratifying is: the plane ratifies, makes the branch and dispatches.
+  | "program.start"
   | "program.createPlanUploadUrl"
   | "program.getPlanDocument"
   | "prerequisite.list"
@@ -259,6 +261,7 @@ export const EXECUTION_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   // than failed (D-P7-10), and may write none: only the preflight, under a
   // human's session, ever marks one satisfied.
   "program.ratify": "forbidden",
+  "program.start": "forbidden",
   "program.createPlanUploadUrl": "forbidden",
   "program.getPlanDocument": "forbidden",
   "prerequisite.list": "own_program",
@@ -443,6 +446,7 @@ export const ORCHESTRATOR_ACCESS: Readonly<Record<Operation, ExecutionAccess>> =
 
   // As for a worker: prerequisites are readable, and nothing of a plan is writable.
   "program.ratify": "forbidden",
+  "program.start": "forbidden",
   "program.createPlanUploadUrl": "forbidden",
   "program.getPlanDocument": "forbidden",
   "prerequisite.list": "own_program",
@@ -637,6 +641,7 @@ export const ENGINE_ACCESS: Readonly<Record<Operation, ExecutionAccess>> = {
   // records a hurdle it meets (D-P7-10), as the local engine does under the
   // human's session.
   "program.ratify": "forbidden",
+  "program.start": "forbidden",
   "program.createPlanUploadUrl": "forbidden",
   "program.getPlanDocument": "own_program",
   "prerequisite.list": "own_program",
@@ -804,6 +809,7 @@ export const PLANNER_ACCESS: Readonly<Record<Operation, ScopedAccess>> = {
   "program.put": "forbidden",
   "program.get": "granted_project",
   "program.ratify": "forbidden",
+  "program.start": "forbidden",
   "program.createPlanUploadUrl": "granted_project",
   "program.getPlanDocument": "granted_project",
   "prerequisite.list": "granted_project",

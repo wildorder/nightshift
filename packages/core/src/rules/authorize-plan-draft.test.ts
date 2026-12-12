@@ -26,6 +26,7 @@ const HUMAN_ONLY: readonly Operation[] = [
   "planDraft.requestChanges",
   "planDraft.decline",
   "program.ratify",
+  "program.start",
 ];
 
 const execution = (role: ExecutionRole): Principal => ({

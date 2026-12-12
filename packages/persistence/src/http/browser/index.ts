@@ -24,6 +24,7 @@ export {
   type HttpScopedTokensOptions,
   type ScopedTokensClient,
 } from "../scoped-tokens.js";
+export { startProgram } from "../start.js";
 export { createHttpStores, type HttpStoresOptions } from "../stores.js";
 export {
   type ControlPlaneRequest,
