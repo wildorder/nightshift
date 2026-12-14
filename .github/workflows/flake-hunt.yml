@@ -1,0 +1,43 @@
+name: Flake hunt
+
+# Throwaway: runs one suspect test many times on the runner it failed on, and
+# keeps every failure's output. Lives only on flake/** branches; never merge it.
+on:
+  push:
+    branches:
+      - "flake/**"
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Run correction-e2e 30 times
+        run: |
+          failed=0
+          for i in $(seq 1 30); do
+            if npx vitest run --project test src/planning/correction-e2e.test.ts > "run-$i.log" 2>&1; then
+              echo "run $i: pass ($(grep -oE 'Duration +[0-9.]+s' "run-$i.log"))"
+            else
+              failed=$((failed + 1))
+              echo "::group::run $i: FAIL"
+              sed 's/\x1b\[[0-9;]*m//g' "run-$i.log" | grep -vE '^\s*$' | tail -150
+              echo "::endgroup::"
+            fi
+          done
+          echo "failed $failed of 30"
