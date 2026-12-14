@@ -105,6 +105,10 @@ describe("the run page's dispatch controls", () => {
 
   it("shows the plane's refusal", async () => {
     const user = userEvent.setup();
+    // No polling: the page must keep the read it showed Resume from. At the
+    // usual 20 ms a poll can land between the write below and the click, and
+    // the page then rightly hides Resume, so the click reaches nothing and no
+    // refusal ever comes (main's Windows leg, 2026-12-14).
     const m = await open(
       seedRun((f) =>
         makeDispatch(f, {
@@ -117,6 +121,7 @@ describe("the run page's dispatch controls", () => {
           },
         }),
       ),
+      3_600_000,
     );
     // Let the page read the dispatch, then make the snapshot expire under it.
     const resume = await screen.findByRole("button", { name: "Resume" });
