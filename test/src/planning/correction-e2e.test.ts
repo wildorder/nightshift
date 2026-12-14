@@ -93,6 +93,19 @@ const writeProgram = async (id: string, contract: ProgramContract, text: string)
   await writeFile(join(directory, "plan.md"), text);
 };
 
+/**
+ * What a failed run assertion shows: the CLI's output and the program's report,
+ * which names each strand's ending and why. Without the report a red run says
+ * only "1 of 2 strands succeeded" (main's Windows leg, 2026-12-12).
+ */
+const ranWith = async (program: string): Promise<string> => {
+  const report = await readFile(
+    join(fixture.repo, "docs", "programs", program, "report.md"),
+    "utf8",
+  ).catch(() => "(no report)");
+  return `${op.out.join("\n")}\n${op.err.join("\n")}\n--- report.md ---\n${report}`;
+};
+
 const cli = async (...argv: string[]): Promise<number> => {
   op.out.length = 0;
   op.err.length = 0;
@@ -188,7 +201,8 @@ describe("a reversed decision, corrected by a plan (SC-P9-08)", () => {
       op.err.join("\n"),
     ).toBe(0);
     expect(await ratifyFromFiles(cli, fixture.repo, "modules"), op.err.join("\n")).toBe(0);
-    expect(await cli("run", "modules"), `${op.out.join("\n")}\n${op.err.join("\n")}`).toBe(0);
+    const ran = await cli("run", "modules");
+    expect(ran, await ranWith("modules")).toBe(0);
     const runId = op.out.find((line) => /^run_[0-9A-Z]+$/.test(line)) ?? "";
 
     // The strand's departure is a decision, stamped with what its strand landed.
@@ -272,7 +286,7 @@ describe("a reversed decision, corrected by a plan (SC-P9-08)", () => {
     expect(await cli("run", "fix")).not.toBe(0);
     expect(op.err.join("\n")).toContain(`--confirm-irreversible ${decisionId}`);
     const confirmed = await cli("run", "fix", "--confirm-irreversible", decisionId);
-    expect(confirmed, `${op.out.join("\n")}\n${op.err.join("\n")}`).toBe(0);
+    expect(confirmed, await ranWith("fix")).toBe(0);
     expect(op.out.join("\n")).toContain(`recorded your confirmation to correct ${decisionId}`);
 
     // Inside what the decision produced, and outside it.
