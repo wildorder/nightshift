@@ -28,10 +28,13 @@ import {
   ProgramContractSchema,
   pageResponseSchema,
   type RunId,
+  type StartProgramRequest,
+  type StartProgramResponse,
 } from "@nightshift/contracts";
 import { normalizePlanText, type ProgramScope, planHash } from "@nightshift/core";
 import type { UploadFetch } from "./artifact-bodies.js";
 import { ControlPlaneError, toThrowable } from "./errors.js";
+import { createHttpPlanActs } from "./plan-acts.js";
 import { routes } from "./routes.js";
 import { send, type Transport } from "./transport.js";
 
@@ -90,6 +93,8 @@ export interface PlanningClient {
   decline(scope: ProgramScope, version: number, note?: string): Promise<PlanDraft>;
   /** Ratifies the latest version by its plan hash: the plane ratifies the documents it holds. */
   ratifyVersion(scope: ProgramScope, planHash: string): Promise<ProgramContract>;
+  /** Starts a run of the program on the plane alone (`program.start`): ratifies, branches, dispatches. */
+  start(scope: ProgramScope, request?: StartProgramRequest): Promise<StartProgramResponse>;
   /** The ratified document, by its hash. `undefined` when the control plane holds none. */
   planDocument(scope: ProgramScope, sha256: string): Promise<PlanDocumentResponse | undefined>;
   prerequisites(scope: ProgramScope): Promise<readonly Prerequisite[]>;
@@ -120,6 +125,7 @@ export interface HttpPlanningOptions {
 export const createHttpPlanning = (options: HttpPlanningOptions): PlanningClient => {
   const upload = options.fetch ?? (globalThis.fetch as unknown as UploadFetch);
   const { transport } = options;
+  const acts = createHttpPlanActs({ transport });
 
   /**
    * One document into the program's plan-document store, named by its own
@@ -264,23 +270,9 @@ export const createHttpPlanning = (options: HttpPlanningOptions): PlanningClient
       return items;
     },
 
-    answerDecision: async (scope, answer) =>
-      PlanDraftVersionResponseSchema.parse(
-        await send(
-          transport,
-          { method: "POST", path: routes.planDraftAnswers(scope), body: answer },
-          [201],
-        ),
-      ),
+    answerDecision: (scope, answer) => acts.answer(scope, answer),
 
-    requestChanges: async (scope, version, note) =>
-      PlanDraftSchema.parse(
-        await send(transport, {
-          method: "POST",
-          path: routes.planDraftChangeRequests(scope),
-          body: { version, note },
-        }),
-      ),
+    requestChanges: (scope, version, note) => acts.requestChanges(scope, version, note),
 
     markAwaitingOwner: async (scope, version, note) =>
       PlanDraftSchema.parse(
@@ -291,14 +283,7 @@ export const createHttpPlanning = (options: HttpPlanningOptions): PlanningClient
         }),
       ),
 
-    decline: async (scope, version, note) =>
-      PlanDraftSchema.parse(
-        await send(transport, {
-          method: "POST",
-          path: routes.planDraftDecline(scope),
-          body: { version, ...(note === undefined ? {} : { note }) },
-        }),
-      ),
+    decline: (scope, version, note) => acts.decline(scope, version, note),
 
     ratifyVersion: async (scope, planHash) =>
       ProgramContractSchema.parse(
@@ -308,6 +293,8 @@ export const createHttpPlanning = (options: HttpPlanningOptions): PlanningClient
           body: { planHash },
         }),
       ),
+
+    start: (scope, request) => acts.start(scope, request),
 
     planDocument: async (scope, sha256) => {
       const response = await transport({ method: "GET", path: routes.planDocument(scope, sha256) });

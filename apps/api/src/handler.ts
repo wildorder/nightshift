@@ -124,6 +124,7 @@ import {
   putVerification,
 } from "./operations/records.js";
 import { deleteProjectSecret, listProjectSecrets, putProjectSecret } from "./operations/secrets.js";
+import { startProgram } from "./operations/start.js";
 import {
   createScopedToken,
   getScopedTokenSelf,
@@ -352,6 +353,12 @@ export const ROUTES: readonly Route[] = [
     path: `${PROGRAM}/ratifications`,
     operation: "program.ratify",
     handler: ratifyProgram,
+  },
+  {
+    method: "POST",
+    path: `${PROGRAM}/starts`,
+    operation: "program.start",
+    handler: startProgram,
   },
   {
     method: "POST",

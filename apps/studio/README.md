@@ -3,6 +3,9 @@
 The Nightshift Studio (P11): a hosted client of the control plane and nothing
 else (A-15a). It is served from CloudFront at `studio.<stage>.nightshift.wildorder.dev`
 and reads and writes only through the routes the API serves, as the CLI does.
+It decides and runs: the plan page answers decisions, requests changes, declines,
+and ratifies and runs a named version; the run page pauses, resumes and cancels
+(S-02, A-75a).
 
 Running it from this repository (`npm run studio`) is for developing the Studio
 itself (D-P11-01): the same build against the same control plane, signed in

@@ -1,38 +1,24 @@
 /**
- * `nightshift run <program> --remote [--compute <tier>]` and `nightshift remote
- * status|pause|resume|cancel <program>` (P10, D-P10-02, D-P10-09, D-P10-14, D-P10-18).
- *
- * Remote dispatch is refused before anything is written unless the checkout is
- * clean, the program branch's head is the one at `origin`, and the plan is
- * ratified on the control plane; the plane then checks the records and GitHub
- * for itself. What is
- * printed at dispatch is what the customer is buying: the tier, its class and
- * its price per hour, and what the run could cost at its ceiling.
+ * `nightshift remote status|pause|resume|cancel <program>` (P10, D-P10-02,
+ * D-P10-09, D-P10-14, D-P10-18). `run --remote` itself is a carrier of the
+ * owner's yes (`run-program.ts`): the plane ratifies, makes the branch and
+ * dispatches, so nothing here prepares a dispatch any more.
  */
 import {
   CAPACITY_WAIT_MS,
-  COMPUTE_TIERS,
   type ComputeTier,
   ComputeTierSchema,
   DEFAULT_COMPUTE_CEILINGS,
   type Dispatch,
   DispatchSchema,
-  type DispatchToolchain,
   type EnvironmentFaultPayload,
   type Event,
   OrgConfigSchema,
-  type ProgramContract,
   ProjectSchema,
-  programsDirectoryOf,
-  type ReferenceAudit,
 } from "@nightshift/contracts";
 import {
-  chooseTier,
   environmentFaultOf,
-  estimateUsd,
-  isPlanned,
   isRunTerminal,
-  mayDispatch,
   type PinnedRuntime,
   parseRuntimeVersion,
   publicationStateOf,
@@ -41,12 +27,11 @@ import {
   renderEnvironmentFault,
   runHoursOf,
 } from "@nightshift/core";
-import { currentBranch, type GitRunner, isDirty, type StartedRun } from "@nightshift/execution";
+import type { GitRunner } from "@nightshift/execution";
 import { ControlPlaneError, routes, send } from "@nightshift/persistence/http";
 import type { CliEnvironment, Exec } from "../environment.js";
 import { UsageError } from "../failures.js";
-import { ensureProgramBranch, publishProgramBranch } from "../program-branch.js";
-import { readConfig, resolveFrom } from "../program-files.js";
+import { resolveFrom } from "../program-files.js";
 import { findProgram, type ProgramSource } from "../program-source.js";
 import { openSession, type Session } from "../session.js";
 import { STAGE_WORDS, watchDispatch } from "./watch.js";
@@ -60,19 +45,6 @@ import { STAGE_WORDS, watchDispatch } from "./watch.js";
  */
 export const REMOTE_NEEDS_PLAN =
   "remote execution runs a planned program: pass the program's name, its directory under the programs directory (not a path or a contract file), from the repository root";
-
-export interface RemoteReadiness {
-  readonly repositoryUrl: string;
-  readonly branch: string;
-  readonly baseSha: string;
-  readonly tier: ComputeTier;
-  readonly source: string;
-  /**
-   * Exact runtimes retained on older dispatches. New dispatches resolve the
-   * repository's declarations on the execution machine.
-   */
-  readonly toolchain?: DispatchToolchain;
-}
 
 /** `files` as committed at `sha`; a file the commit lacks is not there. */
 export const filesAt = async (
@@ -134,80 +106,13 @@ export const measureRuntime = async (
   return { kind: "version", version };
 };
 
-/** One line: what the machine will run, and that the rest is the image's. */
-const describeToolchain = (toolchain: DispatchToolchain | undefined): string => {
-  if (toolchain === undefined || toolchain.length === 0) {
-    return "runtimes: the machine resolves the repository's declared versions; undeclared runtimes use the image's";
-  }
-  const pinned = toolchain
-    .map(
-      (entry) =>
-        `${entry.runtime} ${entry.version}${entry.source.kind === "pin" ? ` (${entry.source.file})` : " (the image's)"}`,
-    )
-    .join(", ");
-  return `runtimes: the machine runs ${pinned}, as recorded on this dispatch; any runtime the project does not pin is the image's`;
-};
-
-const parseTier = (value: string | undefined): ComputeTier | undefined => {
+export const parseTier = (value: string | undefined): ComputeTier | undefined => {
   if (value === undefined) return undefined;
   const parsed = ComputeTierSchema.safeParse(value);
   if (!parsed.success) {
     throw new UsageError(`--compute must be one of ${ComputeTierSchema.options.join(", ")}`);
   }
   return parsed.data;
-};
-
-/**
- * The CLI's half of SC-P10-02: nothing dirty, nothing unpublished, a stated or
- * recommended tier. `contract` is the control plane's record of the program,
- * the one `requireRatifiedPlan` held the checkout to: ratification is recorded
- * there and never written back to `contract.json`, whose `status` stays
- * `planning` on disk. Everything else here is answered from the checkout; the
- * plane then refuses on its own evidence.
- */
-export const assertRemoteReady = async (
-  environment: CliEnvironment,
-  contract: ProgramContract,
-  repoPath: string,
-  computeFlag: string | undefined,
-  /** False, as `--no-push` asks, to refuse an unpushed branch rather than push it. */
-  push = true,
-): Promise<RemoteReadiness> => {
-  if (!isPlanned(contract) || contract.status !== "ratified") {
-    throw new UsageError(
-      `program ${contract.programId} is not ratified; remote execution needs a ratified plan (D-P10-09)`,
-      "Run `nightshift plan check` and `nightshift plan ratify` first.",
-    );
-  }
-  // The machine runs exactly what is pushed, and the plan is held to its hash,
-  // so uncommitted work elsewhere in the checkout changes nothing about the
-  // run: it is said, so nobody expects it there, and never refused (2026-10-16).
-  if (await isDirty(environment.git, repoPath, programsDirectoryOf(contract))) {
-    environment.err(
-      "note: the checkout has uncommitted changes; they are not part of the run, which dispatches what is pushed",
-    );
-  }
-  // The machine clones from GitHub, never from this checkout: the branch is
-  // fetched, then pushed when origin lacks it or is behind (2026-10-13).
-  const branch = contract.repository.programBranch;
-  const say = { push, out: (line: string) => environment.out(line) };
-  await ensureProgramBranch(environment.git, repoPath, branch, contract.repository.baseBranch, say);
-  const { head } = await publishProgramBranch(environment.git, repoPath, branch, say);
-  const onBranch = await currentBranch(environment.git, repoPath);
-  if (onBranch !== branch) {
-    environment.err(
-      `note: the checkout is on ${onBranch}; the run dispatches ${branch} at ${head.slice(0, 12)} regardless`,
-    );
-  }
-  const config = await readConfig(repoPath);
-  const choice = chooseTier(parseTier(computeFlag), contract.compute, config?.compute);
-  return {
-    repositoryUrl: contract.repository.url,
-    branch,
-    baseSha: head,
-    tier: choice.tier,
-    source: choice.source,
-  };
 };
 
 const orgOf = async (session: Session, projectId: string): Promise<string> =>
@@ -217,106 +122,6 @@ const orgOf = async (session: Session, projectId: string): Promise<string> =>
       path: routes.project(projectId as never),
     }),
   ).orgId;
-
-/** What a dispatch of `contract` on `tier` will cost, under the org's ceilings. */
-const dispatchCost = async (
-  session: Session,
-  contract: ProgramContract,
-  tier: RemoteReadiness["tier"],
-): Promise<{
-  readonly ceilings: typeof DEFAULT_COMPUTE_CEILINGS;
-  readonly hours: number;
-  readonly estimated: number;
-}> => {
-  const orgId = await orgOf(session, contract.projectId);
-  const orgConfig = OrgConfigSchema.parse(
-    await send(session.transport, {
-      method: "GET",
-      path: routes.orgConfig(orgId as never),
-    }),
-  );
-  const ceilings = orgConfig.compute ?? DEFAULT_COMPUTE_CEILINGS;
-  const hours = runHoursOf(contract.costPolicy.maxWallClockSeconds, ceilings);
-  return { ceilings, hours, estimated: estimateUsd(tier, hours) };
-};
-
-/**
- * What the CLI can refuse of a dispatch, said **before the run exists**: a run
- * made and then refused would hold its program's one live slot (A-66) with
- * nothing to run it (2026-10-28).
- */
-export const assertDispatchable = async (
-  session: Session,
-  contract: ProgramContract,
-  readiness: RemoteReadiness,
-): Promise<void> => {
-  if (contract.planHash === undefined) throw new UsageError(REMOTE_NEEDS_PLAN);
-  const { ceilings, hours, estimated } = await dispatchCost(session, contract, readiness.tier);
-  const refusal = mayDispatch({
-    ceilings,
-    tier: readiness.tier,
-    runHours: hours,
-    estimatedUsd: estimated,
-    monthSpentUsd: 0,
-    concurrentRuns: 0,
-  });
-  if (refusal !== undefined) throw new UsageError(refusal.detail);
-};
-
-/**
- * After `startRun` has made the remote run: the dispatch itself, and what it
- * will cost. What the CLI can refuse was refused before the run existed
- * (`assertDispatchable`); a refusal from the plane ends the run there.
- */
-export const dispatchRun = async (
-  environment: CliEnvironment,
-  session: Session,
-  started: StartedRun,
-  readiness: RemoteReadiness,
-  /** Historical reference evidence, retained for older callers but not required or enforced. */
-  reference?: ReferenceAudit,
-): Promise<Dispatch> => {
-  const contract: ProgramContract = started.program;
-  const scope: RunScope = {
-    projectId: started.run.projectId,
-    programId: started.run.programId,
-    runId: started.run.runId,
-  };
-  if (contract.planHash === undefined) throw new UsageError(REMOTE_NEEDS_PLAN);
-  const { hours, estimated } = await dispatchCost(session, contract, readiness.tier);
-
-  const spec = COMPUTE_TIERS[readiness.tier];
-  const dispatch = DispatchSchema.parse(
-    await send(session.transport, {
-      method: "POST",
-      path: routes.dispatch(scope),
-      body: {
-        tier: readiness.tier,
-        idempotencyKey: `${scope.runId}:${readiness.baseSha}:${contract.planHash}`,
-        input: {
-          repositoryUrl: readiness.repositoryUrl,
-          branch: readiness.branch,
-          baseSha: readiness.baseSha,
-          planHash: contract.planHash,
-          ...(readiness.toolchain === undefined ? {} : { toolchain: readiness.toolchain }),
-          ...(reference === undefined ? {} : { reference }),
-        },
-      },
-    }),
-  );
-  // Here, not in readiness: the run id stays the first line of stdout.
-  environment.out(describeToolchain(readiness.toolchain));
-  environment.out(
-    `dispatched on ${readiness.tier} (${spec.instanceType}, ${spec.vcpu} vCPU, ${spec.memoryGiB} GiB, ` +
-      `$${spec.usdPerHour.toFixed(4)}/h, chosen by ${readiness.source}); ` +
-      `up to $${estimated.toFixed(2)} at the run's ${hours}-hour ceiling`,
-  );
-  environment.out(
-    `dispatch ${dispatch.status}: the machine is being provisioned. You wait here until it has ` +
-      "prepared the environment and recorded its gate baseline; Ctrl-C detaches, and the machine carries on.",
-  );
-  return dispatch;
-};
 
 /** The program's most recent run that was dispatched, or the named run. */
 const dispatchOf = async (
@@ -484,7 +289,7 @@ export const remoteStatus = async (
 
 /**
  * The wall clock the run is held to: the one the dispatch recorded, else the
- * one the plane would enforce, worked out as `dispatchRun` does (the contract's
+ * one the plane would enforce, worked out as the plane does (the contract's
  * `maxWallClockSeconds` capped by the org's ceiling), for a dispatch from
  * before it was recorded (2026-10-21). Unknown when the org's config cannot be read.
  */

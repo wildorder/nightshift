@@ -1,0 +1,361 @@
+{
+  "schemaVersion": 1,
+  "projectId": "proj_01M49RRHPS6B770S9G5HDCPSD2",
+  "programId": "prog_01M9NHN3YH0GGA2B9T8Q426KDW",
+  "objective": "A person starts a remote run of a planned program against the control plane alone: no CLI, no clone, no laptop. The plane carries out the whole of the owner's yes — it ratifies the version they name, makes the program branch at GitHub, establishes the base and the carried strands from GitHub, and dispatches under the same admission as today. The Studio becomes the place that yes is given: its plan page answers decisions, requests changes, declines, ratifies and runs, so a drafted plan's link is everything an owner needs to review, decide and start the night's work from wherever they are.",
+  "repository": {
+    "url": "https://github.com/wildorder/nightshift.git",
+    "baseBranch": "main",
+    "programBranch": "program/p29-server-side-starts"
+  },
+  "successCriteria": [
+    {
+      "id": "SC-01",
+      "outcome": "A signed-in person starts a remote run of a READY planned program with nothing but their credentials: no git clone, no local git, no CLI on the calling machine. The plane ratifies the version they name (refusing an unnamed latest a token wrote, as the CLI does), creates the program branch at GitHub when it does not exist and uses it where it stands when it does, establishes the dispatch base and the carried strands from GitHub alone, refuses before anything starts when a declared secret has no value, and admits the dispatch under exactly the ceilings and checks a CLI dispatch meets today.",
+      "serves": [
+        "US-01",
+        "US-02"
+      ]
+    },
+    {
+      "id": "SC-02",
+      "outcome": "From the Studio's plan page a person answers an open decision, requests changes, declines, ratifies, and starts the remote run, each act recorded as the same person-only operation the CLI records and shown in the page's acts list. Starting shows the tier and its estimated ceiling cost before the yes, and lands them on the run page once dispatched.",
+      "serves": [
+        "US-01"
+      ]
+    },
+    {
+      "id": "SC-03",
+      "outcome": "A run the plane started is indistinguishable downstream from one the CLI started: held to its ratified plan hash, its planned decisions recorded before work starts, prerequisites checked on the machine, strand carry-over honoured, landings published, report written. A suite proves it by starting a run through the new operation over the local control plane with a scripted GitHub and walking it to the same records a CLI start writes.",
+      "serves": [
+        "US-01",
+        "US-02"
+      ]
+    },
+    {
+      "id": "SC-04",
+      "outcome": "A scoped token and every execution role are refused the start operation, and the walk-every-operation suites prove it alongside the existing person-only plan acts. Ratifying a version a token wrote still names the version, from every client.",
+      "serves": [
+        "US-01",
+        "US-02"
+      ]
+    },
+    {
+      "id": "SC-05",
+      "outcome": "`nightshift run {id} --remote` carries the owner's yes to the same plane operation instead of pushing from a local clone, so there is one implementation of starting a remote planned run. Local runs are untouched.",
+      "serves": [
+        "US-02"
+      ]
+    }
+  ],
+  "constraints": [
+    "Every existing start path behaves exactly as it does today: a local `nightshift run`, an attended run and a line run are untouched, and every stored record parses to what it was.",
+    "Ratifying, answering a decision, requesting changes, declining and starting a run are a person's acts: user principals only. No scoped token and no execution role gains any of them (A-74), and every new operation is decided in every access table.",
+    "There is one dispatch admission: a server-side start passes the same checkDispatchAdmission and admitDispatch, and no ceiling, concurrency, head or plan-hash check is weakened for it.",
+    "The plane never force-pushes and never moves an existing branch: making the program branch is create-only at the base branch's head, and an existing program branch is used where it stands.",
+    "A run the plane starts is held to its ratified plan hash exactly as a CLI run is (A-58, A-61), and the hash computation does not change.",
+    "The Studio stays a client of the control plane and nothing else: every new write is a route authorize names, and the Lambda stays the only holder of AWS and GitHub credentials.",
+    "Every new field on a stored record is optional with no default, and every store method exists on every adapter (memory, SQLite, DynamoDB, HTTP)."
+  ],
+  "scope": {
+    "includes": [
+      "packages/**",
+      "apps/**",
+      "test/**",
+      "docs/**",
+      "skills/**",
+      "AGENTS.md"
+    ],
+    "excludes": [],
+    "forbiddenActions": [
+      "deploy any stack",
+      "build a runner image",
+      "push to main",
+      "edit another program's documents under docs/programs/",
+      "change any repository other than this one",
+      "dispatch a real run or write a real GitHub ref against a deployed control plane"
+    ]
+  },
+  "setup": [
+    {
+      "id": "install",
+      "command": "npm ci --prefer-offline"
+    }
+  ],
+  "verification": [
+    {
+      "id": "build",
+      "command": "npm run build"
+    },
+    {
+      "id": "typecheck",
+      "command": "npm run typecheck"
+    },
+    {
+      "id": "lint",
+      "command": "npm run lint"
+    },
+    {
+      "id": "test",
+      "command": "npm run test"
+    },
+    {
+      "id": "synth",
+      "command": "npm --workspace @nightshift/cdk run synth"
+    },
+    {
+      "id": "sterility",
+      "command": "npm run check:sterility"
+    }
+  ],
+  "modelPolicy": {
+    "allowedProviders": [
+      "anthropic",
+      "openai"
+    ],
+    "allowedModels": [],
+    "forbiddenModels": []
+  },
+  "examinationPolicy": {
+    "low": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    },
+    "medium": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    },
+    "high": {
+      "required": false,
+      "mustDifferModel": false,
+      "mustDifferProvider": false,
+      "blockOnMaterialFindings": false
+    }
+  },
+  "delegationLimits": {
+    "maxDepth": 2,
+    "maxConcurrency": 2
+  },
+  "costPolicy": {},
+  "defaultRisk": "medium",
+  "createdAt": "2026-12-12T00:00:00Z",
+  "status": "ratified",
+  "stories": [
+    {
+      "id": "US-01",
+      "who": "The owner of a project, away from their laptop, with a drafted plan waiting on their decisions",
+      "problem": "A drafted plan reaches them — an agent emails it, or a planning session ended at awaiting_owner — but answering its decisions, ratifying and running all need the nightshift CLI on a laptop holding a clone with push access. The decisions wait until they are back at the desk, and the night the program could have used is lost.",
+      "outcome": "They open the plan in the Studio on whatever device is at hand, signed in as themselves, read the plan and its conversation, answer the open decisions, and start the remote run. Nothing about it needs a laptop, a clone or the CLI.",
+      "words": [
+        "I want to be able to do this asynchronously and away from my laptop.",
+        "The right long term approach is probably an actual nightshift view that lets me read the plan, decide, and run it remote from the studio. that way i authenticate into it.",
+        "the plan emailed to me contains a link to the full plan on nightshift studio, i go there to review in depth, make decisions and run it remote."
+      ]
+    },
+    {
+      "id": "US-02",
+      "who": "A person in a session with no prepared checkout — a mobile or cloud coding session, or a fresh machine",
+      "problem": "`nightshift run --remote` needs a local clone with push access to create and push the program branch and establish the base, even though the machine that runs the program clones from GitHub and runs only what is pushed. A session without that clone can read and revise plans, but cannot carry out the owner's yes.",
+      "outcome": "Starting a remote run is one authenticated request the plane carries out in full. Any client that can reach the API can make it, and the CLI itself becomes one more such client.",
+      "words": [
+        "but that session would be remote and nightshift cli would not be available to it (as i understand it)."
+      ]
+    }
+  ],
+  "strands": [
+    {
+      "id": "S-01",
+      "name": "The plane starts a planned run",
+      "scope": {
+        "summary": "The start operation in the control plane: contracts, authorize, the API's start module, GitHub ref creation, carry-over from GitHub, and the suites that hold it",
+        "includes": [
+          "packages/contracts/**",
+          "packages/core/**",
+          "packages/persistence/**",
+          "packages/execution/**",
+          "apps/api/**",
+          "test/**",
+          "docs/architecture.md",
+          "AGENTS.md"
+        ],
+        "excludes": [
+          "apps/studio/**",
+          "apps/cli/**",
+          "test/src/cli/**"
+        ]
+      },
+      "acceptance": [
+        "A user principal starts a remote run of a READY planned program through the new operation, over the local control plane with a scripted GitHub: the version is ratified by hash, the program branch is created or reused create-only, base and carried strands come from GitHub, secrets and admission are checked, and the dispatch is stored and invoked.",
+        "Every refusal names its reason before anything is written: not READY, token-written latest unnamed, missing secret, branch at an unexpected head, admission refusals as today.",
+        "Scoped tokens and every execution role are refused the new operation in the walk-every-operation suites, and the engine-token suite still passes."
+      ],
+      "successCriteria": [
+        "SC-01",
+        "SC-03",
+        "SC-04"
+      ],
+      "dependsOn": [],
+      "prerequisites": []
+    },
+    {
+      "id": "S-02",
+      "name": "The Studio decides and runs",
+      "scope": {
+        "summary": "The Studio's plan page gains the person-only acts and the start; the run page gains the controls D-04 grants",
+        "includes": [
+          "apps/studio/**"
+        ],
+        "excludes": []
+      },
+      "acceptance": [
+        "From the plan page a signed-in person answers a decision, requests changes, declines, ratifies and starts the remote run, in jsdom tests over the memory stores and against the local instance.",
+        "Starting names the version it approves when a token wrote the latest, shows tier and estimated ceiling cost before the confirmation, and navigates to the run page once the dispatch is accepted.",
+        "Every act renders in the acts list with its author, as the CLI's acts do today."
+      ],
+      "successCriteria": [
+        "SC-02"
+      ],
+      "dependsOn": [
+        "S-01"
+      ],
+      "prerequisites": []
+    },
+    {
+      "id": "S-03",
+      "name": "The CLI carries --remote through the plane",
+      "scope": {
+        "summary": "nightshift run --remote becomes a caller of the plane's start; local runs untouched",
+        "includes": [
+          "apps/cli/**",
+          "test/src/cli/**"
+        ],
+        "excludes": []
+      },
+      "acceptance": [
+        "`nightshift run {id} --remote` starts the run through the plane operation: no local branch creation, no push, no local git needed for the remote path; the command's output still names the run id first and how to watch it.",
+        "`nightshift run {id}` without --remote behaves exactly as today, held by the existing command suites.",
+        "A token-written latest version is still refused without --version, from the CLI's own check or the plane's, with the same words a user sees today."
+      ],
+      "successCriteria": [
+        "SC-05"
+      ],
+      "dependsOn": [
+        "S-01"
+      ],
+      "prerequisites": []
+    }
+  ],
+  "prerequisites": [],
+  "decisions": [
+    {
+      "id": "D-01",
+      "question": "Does the Studio gain the person-only plan acts and the start of a remote run — amending A-15a, which today says nothing starts, cancels or resumes a run from the Studio?",
+      "options": [
+        "Yes: the Studio answers, requests changes, declines, ratifies and starts remote runs",
+        "No: build the plane operation only, and the Studio stays read-only"
+      ],
+      "leaning": "Yes: the Studio answers, requests changes, declines, ratifies and starts remote runs",
+      "answer": "Yes: the Studio answers, requests changes, declines, ratifies and starts remote runs",
+      "rationale": "The owner reversed A-15a's run prohibition (2026-12-12): the Studio is the authenticated surface where review, decisions and the yes belong — 'that way i authenticate into it.'",
+      "touches": [
+        "S-02"
+      ]
+    },
+    {
+      "id": "D-02",
+      "question": "Who writes the program-branch ref at GitHub when the plane starts a run?",
+      "options": [
+        "The API's start function mints a one-repository contents:write installation token and creates the ref itself, create-only, never force",
+        "The publisher Lambda gains a ref-create verb and the API invokes it"
+      ],
+      "leaning": "The API's start function mints a one-repository contents:write installation token and creates the ref itself, create-only, never force",
+      "answer": "The API's start function mints a one-repository contents:write installation token and creates the ref itself, create-only, never force",
+      "rationale": "The owner: 'sounds good to me.' A ref create is one content-free call the start needs inline for admission; the App's one secret already lives with the API, which mints read tokens from it today, so write is a mint parameter, not a new credential. The invariant sharpens: only the plane writes to GitHub, and only the publisher pushes work.",
+      "touches": [
+        "S-01"
+      ]
+    },
+    {
+      "id": "D-03",
+      "question": "Where does nightshift.config.json come from when the plane ratifies for a start, given the CLI today merges the repository's config under the version and puts the enriched contract first when it changes anything?",
+      "options": [
+        "Read it from GitHub at the base branch's head and keep the CLI's semantics: when it adds anything, put the enriched contract as the next version, authored by the person starting, and ratify that",
+        "Ratify the stored version exactly as it is, and refuse the start when the config at GitHub would change it"
+      ],
+      "leaning": "Read it from GitHub at the base branch's head and keep the CLI's semantics: when it adds anything, put the enriched contract as the next version, authored by the person starting, and ratify that",
+      "answer": "Read it from GitHub at the base branch's head and keep the CLI's semantics: when it adds anything, put the enriched contract as the next version, authored by the person starting, and ratify that",
+      "rationale": "The owner asked whether the config should move into the plane instead; it stays in the repository because what it holds (setup and verification commands, declared secrets, the line) must version with the code it describes — a commit is verified by its own gates, which A-65 fingerprints, and the plane already holds the knobs whose blast radius is the org or project (routing, ceilings, secret values, provider credentials). So the plane reads the repository's config from GitHub at the base head.",
+      "touches": [
+        "S-01"
+      ]
+    },
+    {
+      "id": "D-04",
+      "question": "Beyond starting, which run controls does the Studio gain?",
+      "options": [
+        "Cancel, pause and resume, on the run page",
+        "Cancel only",
+        "None: the Studio starts runs and nothing else"
+      ],
+      "leaning": "Cancel, pause and resume, on the run page",
+      "answer": "Cancel, pause and resume, on the run page",
+      "rationale": "The owner: 'yes, seems reasonable.' A device that can start a run must be able to stop one; the dispatch routes exist and are person-permitted today, so this is UI only.",
+      "touches": [
+        "S-02"
+      ]
+    },
+    {
+      "id": "D-05",
+      "question": "Does `nightshift run --remote` converge on the plane's start this program, so there is one implementation of starting a remote planned run?",
+      "options": [
+        "Yes: the CLI carries the owner's yes to the plane operation and stops pushing from a local clone",
+        "No: the CLI keeps its git path for now, and convergence is a later program"
+      ],
+      "leaning": "Yes: the CLI carries the owner's yes to the plane operation and stops pushing from a local clone",
+      "answer": "Yes: the CLI carries the owner's yes to the plane operation and stops pushing from a local clone",
+      "rationale": "The owner said yes: A-16's thin-client rule, and one implementation of starting a remote planned run instead of two that drift.",
+      "touches": [
+        "S-03"
+      ]
+    }
+  ],
+  "outOfScope": [
+    "Sending plans, reports or links on any channel (email, SMS, push): the agent that drafts a plan points at the Studio itself",
+    "Answering decisions or starting runs from an email reply or any unauthenticated or signed link",
+    "Any change to foodfly or any other consumer",
+    "Token- or agent-initiated ratification, answers or runs (A-74 stands)",
+    "Serving the MCP server over a network (A-27 stands)",
+    "Starting local or attended runs from the Studio: the Studio starts remote runs only"
+  ],
+  "planHash": "f1c5314b1b35c9e884d132002af23e14510f6a732171bde4de9e881536cec0ba",
+  "planDocument": {
+    "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M9NHN3YH0GGA2B9T8Q426KDW/3b5dbffebe2d3e0b40b358e87f11efaca283ce0e9ad1714d2d2d49fb48418324.md",
+    "sha256": "3b5dbffebe2d3e0b40b358e87f11efaca283ce0e9ad1714d2d2d49fb48418324",
+    "sizeBytes": 14105
+  },
+  "conversation": {
+    "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M9NHN3YH0GGA2B9T8Q426KDW/2cb3de4b6a5ae96519f788da8a2dcbe44c29a0071a52b9b96e265a5bb6dbcef0.md",
+    "sha256": "2cb3de4b6a5ae96519f788da8a2dcbe44c29a0071a52b9b96e265a5bb6dbcef0",
+    "sizeBytes": 4611
+  },
+  "ratifications": [
+    {
+      "planHash": "f1c5314b1b35c9e884d132002af23e14510f6a732171bde4de9e881536cec0ba",
+      "planDocument": {
+        "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M9NHN3YH0GGA2B9T8Q426KDW/3b5dbffebe2d3e0b40b358e87f11efaca283ce0e9ad1714d2d2d49fb48418324.md",
+        "sha256": "3b5dbffebe2d3e0b40b358e87f11efaca283ce0e9ad1714d2d2d49fb48418324",
+        "sizeBytes": 14105
+      },
+      "conversation": {
+        "uri": "s3://nightshift-dev-data-artifactbucket7410c9ef-rslqnihuwhgm/plans/proj_01M49RRHPS6B770S9G5HDCPSD2/prog_01M9NHN3YH0GGA2B9T8Q426KDW/2cb3de4b6a5ae96519f788da8a2dcbe44c29a0071a52b9b96e265a5bb6dbcef0.md",
+        "sha256": "2cb3de4b6a5ae96519f788da8a2dcbe44c29a0071a52b9b96e265a5bb6dbcef0",
+        "sizeBytes": 4611
+      },
+      "ratifiedAt": "2026-12-12T17:05:29.426Z"
+    }
+  ]
+}

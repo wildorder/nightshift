@@ -48,6 +48,7 @@ const FORBIDDEN: readonly Operation[] = [
   "project.put",
   "program.put",
   "program.ratify",
+  "program.start",
   "planDraft.answer",
   "planDraft.requestChanges",
   "planDraft.decline",

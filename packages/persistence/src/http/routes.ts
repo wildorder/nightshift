@@ -87,6 +87,8 @@ export const routes = {
   // Planning (P7).
   ratifications: (scope: ProgramScope) =>
     `${routes.program(scope.projectId, scope.programId)}/ratifications`,
+  /** `POST` here starts a run of the program on the control plane alone (`program.start`). */
+  starts: (scope: ProgramScope) => `${routes.program(scope.projectId, scope.programId)}/starts`,
   planDocument: (scope: ProgramScope, sha256: string) =>
     `${routes.program(scope.projectId, scope.programId)}/plan-documents/${sha256}`,
   planDocumentUploadUrl: (scope: ProgramScope, sha256: string) =>

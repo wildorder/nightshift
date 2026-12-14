@@ -20,6 +20,13 @@
  * 5. the headless root orchestrator, as a process, waited for;
  * 6. `report.md`, from the control plane alone.
  *
+ * A remote run (`--remote`) is none of this (A-16, D-05): `runRemote` names the
+ * version (refusing a token-written latest one without `--version`), reads
+ * what has a person's wording (secrets, confirmations), makes one call to the
+ * plane's start, prints the run id first, and watches the dispatch. A live run
+ * of an earlier plan, paused, is cancelled and the start retried once. No git
+ * command runs.
+ *
  * The exit code is 0 only when the run succeeded: anything parked is 1, and a
  * run whose only shortfall is deferred work is 3, so a script chaining programs
  * stops where a human would want to look and can tell which kind of stop it is.
@@ -33,6 +40,8 @@ import {
   declaredSecrets,
   type Prerequisite,
   type ProgramContract,
+  type StartProgramRequest,
+  type StartProgramResponse,
 } from "@nightshift/contracts";
 import {
   gatherReport,
@@ -40,6 +49,7 @@ import {
   isDispatchTerminal,
   nowIso,
   ProgramRunLiveError,
+  type ProgramScope,
   type RunReport,
   type RunScope,
   renderReport,
@@ -48,7 +58,6 @@ import {
 } from "@nightshift/core";
 import {
   type GateAudit,
-  type GitRunner,
   PlanChangedError,
   PlanNotRatifiedError,
   type PreflightResult,
@@ -58,9 +67,9 @@ import {
   type StartedRun,
   type StartRunEnvironment,
   startRun,
-  tryRevParse,
 } from "@nightshift/execution";
 import {
+  ControlPlaneError,
   createHttpArtifactBodyStore,
   createHttpPlanning,
   routes,
@@ -68,17 +77,13 @@ import {
 } from "@nightshift/persistence/http";
 import type { CliEnvironment } from "../environment.js";
 import { UsageError } from "../failures.js";
+import { studioRunUrlFor } from "../hostnames.js";
 import { checkOutProgramBranch, ensureProgramBranch } from "../program-branch.js";
 import type { ProgramSource } from "../program-source.js";
 import type { Session } from "../session.js";
 import { auditProgramGates, describeAudit } from "./gates.js";
-import { ratifyVersionOf } from "./plan.js";
-import {
-  assertDispatchable,
-  assertRemoteReady,
-  dispatchRun,
-  type RemoteReadiness,
-} from "./remote.js";
+import { ratifyVersionOf, refuseScoped } from "./plan.js";
+import { parseTier } from "./remote.js";
 import { listedSecrets } from "./secrets.js";
 import { watchDispatch } from "./watch.js";
 
@@ -124,12 +129,16 @@ export interface RunProgramOptions {
   /** P10: dispatch the run to a machine of its own instead of orchestrating here. */
   readonly remote?: boolean;
   readonly compute?: string;
+  /** `--project` named the project: it did not come from a checkout, so `remote status` is not at hand. */
+  readonly projectGiven?: boolean;
   /** False, as `--no-push` asks: refuse an unpushed program branch rather than push it. */
   readonly push?: boolean;
 }
 
 export interface RunProgramResult {
+  /** A local run's start; a remote run's is `remoteStart`, the plane's answer. */
   readonly started: StartedRun | undefined;
+  readonly remoteStart?: StartProgramResponse;
   readonly exitCode: number;
 }
 
@@ -333,40 +342,6 @@ const auditAndSay = async (
   return audit;
 };
 
-/**
- * The run is made at the dispatched base, or not at all. A branch that moved
- * during dispatch preparation is refused before anything is written;
- * `startRun` is then held to the dispatched commit, so a
- * move after this check cannot make the run start elsewhere.
- */
-const requireBaseUnmoved = async (
-  environment: CliEnvironment,
-  repoPath: string,
-  readiness: RemoteReadiness,
-): Promise<void> => {
-  const here = await tryRevParse(environment.git, repoPath, readiness.branch);
-  const pushed = await tryRevParse(
-    environment.git,
-    repoPath,
-    `refs/remotes/origin/${readiness.branch}`,
-  );
-  const moved = [here, pushed].find((sha) => sha !== readiness.baseSha);
-  if (moved === undefined && here !== undefined) return;
-  throw new UsageError(
-    `${readiness.branch} moved from ${readiness.baseSha.slice(0, 12)} to ${(moved ?? "nothing").slice(0, 12)} ` +
-      "while preparing dispatch; nothing was started",
-    "Run this again: the run and dispatch must name the same commit.",
-  );
-};
-
-/** `git`, except that the program branch resolves to `sha`: `startRun` reads its base so. */
-const atDispatchedBase =
-  (git: GitRunner, branch: string, sha: string): GitRunner =>
-  async (args, options) =>
-    args.length === 2 && args[0] === "rev-parse" && args[1] === branch
-      ? { stdout: `${sha}\n`, stderr: "", exitCode: 0 }
-      : git(args, options);
-
 /** Keep failing baseline output on the run's program node. */
 const keepAuditOutput = async (
   environment: CliEnvironment,
@@ -392,73 +367,20 @@ const keepAuditOutput = async (
   return recordRedBase(writer, { ...target, audit, event: false });
 };
 
-/** What is settled before the run exists: a local run's audit, or a remote run's dispatch readiness. */
-interface BeforeStart {
-  readonly audit?: GateAudit;
-  readonly remote?: { readonly readiness: RemoteReadiness };
-}
-
-const beforeStart = async (
-  environment: CliEnvironment,
-  ratified: ProgramContract,
-  options: RunProgramOptions,
-): Promise<BeforeStart> => {
-  // The gates, before anything is created. A red base starts the run all the
-  // same: this is baseline evidence, not a scheduling prerequisite.
-  if (options.remote !== true) {
-    return {
-      audit: await auditBeforeStart(environment, ratified, options.repoPath),
-    };
-  }
-  // P10: everything the checkout can say against a remote dispatch, before the
-  // run exists (SC-P10-02). The ratified record, not the file: ratification
-  // lives on the control plane, and contract.json's status stays `planning`.
-  // Runtime installation and prerequisite checks belong to the remote machine.
-  const readiness = await assertRemoteReady(
-    environment,
-    ratified,
-    options.repoPath,
-    options.compute,
-    options.push !== false,
-  );
-  await requireBaseUnmoved(environment, options.repoPath, readiness);
-  return { remote: { readiness } };
-};
-
-/**
- * The run, after what was settled before it. A remote run is made at the base
- * its dispatch names, whatever the branch says now.
- */
-const startAfter = async (
+/** The run, after the gate audit a local run makes before anything is created. */
+const startLocal = async (
   deps: StartRunEnvironment,
   files: ProgramSource,
   options: RunProgramOptions,
-  before: BeforeStart,
-): Promise<StartedRun> => {
-  const remote = before.remote;
-  const started = await startRun(
-    remote === undefined
-      ? deps
-      : {
-          ...deps,
-          git: atDispatchedBase(deps.git, remote.readiness.branch, remote.readiness.baseSha),
-        },
-    {
-      program: files.contract,
-      planText: files.planText,
-      repoPath: options.repoPath,
-      location: remote === undefined ? "local" : "remote",
-      // A remote run's red is the machine's to decide (P16 D-06).
-      red: before.audit?.failing ?? [],
-    },
-  );
-  if (remote !== undefined && started.baseCommit !== remote.readiness.baseSha) {
-    throw new Error(
-      `run ${started.run.runId} started at ${started.baseCommit}, not the dispatched ${remote.readiness.baseSha}`,
-    );
-  }
-  return started;
-};
+  audit: GateAudit,
+): Promise<StartedRun> =>
+  startRun(deps, {
+    program: files.contract,
+    planText: files.planText,
+    repoPath: options.repoPath,
+    location: "local",
+    red: audit.failing,
+  });
 
 /** Deferred work and nothing worse: its own code, so a script can tell "come back" from "it broke". */
 export const EXIT_DEFERRED = 3;
@@ -550,7 +472,8 @@ const assertSecretsHeld = async (
  */
 const liveRunOf = async (
   session: Session,
-  ratified: ProgramContract,
+  scope0: ProgramScope,
+  planHash: string | undefined,
   runId: string,
   program: string,
 ): Promise<
@@ -563,8 +486,8 @@ const liveRunOf = async (
   | { readonly kind: "blocking"; readonly says: string }
 > => {
   const scope = {
-    projectId: ratified.projectId,
-    programId: ratified.programId,
+    projectId: scope0.projectId,
+    programId: scope0.programId,
     runId: runId as RunScope["runId"],
   };
   const run = await session.stores.runs.get(scope, scope.runId);
@@ -595,7 +518,7 @@ const liveRunOf = async (
       ? undefined
       : await session.stores.executionNodes.get(scope, run.rootNodeId);
   const ranHash = root?.plan?.planHash;
-  if (ranHash !== undefined && ratified.planHash !== undefined && ranHash !== ratified.planHash) {
+  if (ranHash !== undefined && planHash !== undefined && ranHash !== planHash) {
     return {
       kind: "superseded",
       scope,
@@ -615,12 +538,154 @@ const liveRunOf = async (
   };
 };
 
+/**
+ * Runs `start`, which a live run of the program refuses. A paused remote run of
+ * an earlier plan ends and `start` is tried once more (A-60); any other live
+ * run is said, and `undefined` returned.
+ */
+const startUnlessLive = async <T>(
+  environment: CliEnvironment,
+  session: Session,
+  files: ProgramSource,
+  planHashOf: () => Promise<string | undefined>,
+  start: () => Promise<T>,
+  /** Where the cancellation notice goes; a remote run holds it until its run id is out. */
+  say: (line: string) => void = (line) => environment.out(line),
+): Promise<T | undefined> => {
+  let refusal: ProgramRunLiveError;
+  try {
+    return await start();
+  } catch (error) {
+    if (!(error instanceof ProgramRunLiveError)) throw error;
+    refusal = error;
+  }
+  const planHash = await planHashOf();
+  const live = await liveRunOf(session, files.scope, planHash, refusal.liveRunId, files.id);
+  if (live.kind === "superseded") {
+    // A paused run of an earlier plan cannot be resumed into this one: it
+    // ends, and this run continues what it left unlanded (A-60).
+    say(live.says);
+    await send(session.transport, {
+      method: "POST",
+      path: routes.dispatchCancel(live.scope),
+      body: { reason: live.reason },
+    });
+    try {
+      return await start();
+    } catch (error) {
+      if (!(error instanceof ProgramRunLiveError)) throw error;
+      const again = await liveRunOf(session, files.scope, planHash, error.liveRunId, files.id);
+      environment.err(again.says);
+      return undefined;
+    }
+  }
+  environment.err(live.says);
+  return undefined;
+};
+
+/** The plan hash of the version a remote start names, as the plane's draft records it. */
+const planHashOfVersion = async (
+  session: Session,
+  files: ProgramSource,
+  version: number,
+): Promise<string | undefined> => {
+  if (version === files.version.version) return files.version.planHash;
+  return (
+    await createHttpPlanning({ transport: session.transport }).getVersion(files.scope, version)
+  )?.version.planHash;
+};
+
+const sayCarried = (environment: CliEnvironment, started: StartProgramResponse): void => {
+  for (const carried of started.carriedStrands) {
+    environment.out(
+      `carried over: ${carried.strandId} was built by run ${carried.fromRunId} under this same plan, ` +
+        `and its ${carried.landed.length} landed commit${carried.landed.length === 1 ? " is" : "s are"} ` +
+        `on ${started.branch.name}; it is not built again`,
+    );
+  }
+};
+
+/**
+ * `run --remote`: a thin carrier of the owner's yes (A-16, D-05). It names the
+ * version, makes the reads that have a person's wording, asks the plane to
+ * start, and watches. Ratifying, the branch, the base and the dispatch are the
+ * plane's; no git command runs here.
+ */
+const runRemote = async (
+  environment: CliEnvironment,
+  session: Session,
+  files: ProgramSource,
+  options: RunProgramOptions,
+): Promise<RunProgramResult> => {
+  const refused: RunProgramResult = { started: undefined, exitCode: 1 };
+  if (options.version === undefined && files.version.author.kind === "scoped") {
+    refuseScoped(environment, files.id, files.version, "run");
+    return refused;
+  }
+  const version = options.version ?? files.version.version;
+  const tier = parseTier(options.compute);
+  await assertSecretsHeld(environment, session, files.contract, true);
+  await requireConfirmations(session, files.contract, options);
+
+  const request: StartProgramRequest = {
+    version,
+    ...(tier === undefined ? {} : { tier }),
+    ...(options.confirmIrreversible === undefined || options.confirmIrreversible.length === 0
+      ? {}
+      : { confirmIrreversible: [...options.confirmIrreversible] }),
+  };
+  let started: StartProgramResponse | undefined;
+  const notices: string[] = [];
+  try {
+    started = await startUnlessLive(
+      environment,
+      session,
+      files,
+      () => planHashOfVersion(session, files, version),
+      () => createHttpPlanning({ transport: session.transport }).start(files.scope, request),
+      (line) => notices.push(line),
+    );
+  } catch (error) {
+    if (!(error instanceof ControlPlaneError)) throw error;
+    environment.err(error.message);
+    return refused;
+  }
+  if (started === undefined) return refused;
+  environment.out(started.runId);
+  for (const notice of notices) environment.out(notice);
+  sayCarried(environment, started);
+  environment.out(
+    `started version ${started.version} on ${started.branch.created ? "new" : "existing"} branch ` +
+      `${started.branch.name} at ${started.baseSha.slice(0, 12)}`,
+  );
+  const runScope = { ...files.scope, runId: started.runId as RunScope["runId"] };
+  const studio =
+    session.hostedStage === undefined ? undefined : studioRunUrlFor(session.hostedStage, runScope);
+  if (studio !== undefined) environment.out(`studio  ${studio}`);
+  const where =
+    options.projectGiven === true
+      ? `the run can be watched from the Studio${studio === undefined ? "" : ` (${studio})`} or with ` +
+        `\`nightshift remote status ${files.id}\` from a checkout of the repository`
+      : `\`nightshift remote status ${files.id}\` shows it`;
+  environment.out(
+    `dispatch ${started.dispatch.status} on ${started.tier}: the machine is being provisioned. You wait here ` +
+      `until it has prepared the environment and recorded its gate baseline; ${where}, ` +
+      "and Ctrl-C detaches while the machine carries on.",
+  );
+  const exitCode = await watchDispatch(environment, session, {
+    program: files.id,
+    scope: runScope,
+  });
+  return { started: undefined, remoteStart: started, exitCode };
+};
+
 export const runProgram = async (
   environment: CliEnvironment,
   session: Session,
   files: ProgramSource,
   options: RunProgramOptions,
 ): Promise<RunProgramResult> => {
+  if (options.remote === true) return runRemote(environment, session, files, options);
   const deps = {
     stores: session.stores,
     clock: environment.clock,
@@ -629,64 +694,37 @@ export const runProgram = async (
   };
   const ratified = await ratifiedForRun(environment, session, files, options.version);
   if (ratified === undefined) return { started: undefined, exitCode: 1 };
-  await assertSecretsHeld(environment, session, ratified, options.remote === true);
-  if (options.remote !== true) {
-    // The branch the run reads its base from exists and is the one checked out.
-    const branch = ratified.repository.programBranch;
-    await ensureProgramBranch(
-      environment.git,
-      options.repoPath,
-      branch,
-      ratified.repository.baseBranch,
-      { push: options.push !== false, out: (line) => environment.out(line) },
-    );
-    await checkOutProgramBranch(environment.git, options.repoPath, branch);
-  }
+  await assertSecretsHeld(environment, session, ratified, false);
+  // The branch the run reads its base from exists and is the one checked out.
+  const branch = ratified.repository.programBranch;
+  await ensureProgramBranch(
+    environment.git,
+    options.repoPath,
+    branch,
+    ratified.repository.baseBranch,
+    { push: options.push !== false, out: (line) => environment.out(line) },
+  );
+  await checkOutProgramBranch(environment.git, options.repoPath, branch);
   if (
-    options.remote !== true &&
     (await preflightFirstStrands(environment, session, ratified, options.repoPath)) === undefined
   ) {
     return { started: undefined, exitCode: 1 };
   }
 
   const confirming = await requireConfirmations(session, ratified, options);
+  const audit = await auditBeforeStart(environment, ratified, options.repoPath);
 
-  const before = await beforeStart(environment, ratified, options);
-  const remote = before.remote;
-  if (remote !== undefined) await assertDispatchable(session, ratified, remote.readiness);
-
-  const start = async (): Promise<StartedRun | ProgramRunLiveError> => {
-    try {
-      return await startAfter(deps, files, options, before);
-    } catch (error) {
-      if (!(error instanceof ProgramRunLiveError)) throw error;
-      return error;
-    }
-  };
-  let attempt = await start();
-  if (attempt instanceof ProgramRunLiveError) {
-    const live = await liveRunOf(session, ratified, attempt.liveRunId, files.id);
-    if (live.kind === "superseded") {
-      // A paused run of an earlier plan cannot be resumed into this one: it
-      // ends, and this run continues what it left unlanded (A-60).
-      environment.out(live.says);
-      await send(session.transport, {
-        method: "POST",
-        path: routes.dispatchCancel(live.scope),
-        body: { reason: live.reason },
-      });
-      attempt = await start();
-    }
-  }
-  if (attempt instanceof ProgramRunLiveError) {
-    const live = await liveRunOf(session, ratified, attempt.liveRunId, files.id);
-    environment.err(live.says);
-    return { started: undefined, exitCode: 1 };
-  }
-  const started = attempt;
-  await keepAuditOutput(environment, session, started, before.audit);
+  const started = await startUnlessLive(
+    environment,
+    session,
+    files,
+    async () => ratified.planHash,
+    () => startLocal(deps, files, options, audit),
+  );
+  if (started === undefined) return { started: undefined, exitCode: 1 };
+  await keepAuditOutput(environment, session, started, audit);
   await recordConfirmations(environment, session, started, confirming);
-  const sayCarried = (): void => {
+  const sayCarriedLocal = (): void => {
     for (const carried of started.run.carriedStrands ?? []) {
       environment.out(
         `carried over: ${carried.strandId} was built by run ${carried.fromRunId} under this same plan, ` +
@@ -695,23 +733,8 @@ export const runProgram = async (
       );
     }
   };
-  if (remote !== undefined) {
-    environment.out(started.run.runId);
-    sayCarried();
-    await dispatchRun(environment, session, started, remote.readiness);
-    // Stay attached through preparation and the machine's own baseline.
-    const exitCode = await watchDispatch(environment, session, {
-      program: files.id,
-      scope: {
-        projectId: started.run.projectId,
-        programId: started.run.programId,
-        runId: started.run.runId,
-      },
-    });
-    return { started, exitCode };
-  }
   environment.out(started.run.runId);
-  sayCarried();
+  sayCarriedLocal();
   environment.out(
     `run ${started.run.runId} of plan ${ratified.planHash?.slice(0, 12)} is pending ` +
       `at ${started.baseCommit.slice(0, 8)} on ${started.program.repository.programBranch}`,

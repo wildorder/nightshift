@@ -406,6 +406,9 @@ describe("enforce, for a scoped token (S-01)", () => {
     await expect(w.ask("program.ratify", w.granted.projectId)).rejects.toMatchObject({
       code: "scoped_forbidden_operation",
     });
+    await expect(w.ask("program.start", w.granted.projectId)).rejects.toMatchObject({
+      code: "scoped_forbidden_operation",
+    });
     await expect(w.ask("scopedToken.create", undefined)).rejects.toMatchObject({
       code: "scoped_forbidden_operation",
     });

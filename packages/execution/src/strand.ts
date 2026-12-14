@@ -282,17 +282,4 @@ export const strandFailures = async (
   };
 };
 
-/**
- * The commits of the jobs in `nodes` that reached the program branch: a job
- * the merge queue integrated, or a strand's job merged onto a strand that then
- * landed (D-P18-04). A merged job of a strand that never landed reached nothing.
- */
-export const landedJobCommits = (nodes: readonly ExecutionNode[]): CommitSha[] => {
-  const byId = new Map(nodes.map((node) => [node.executionNodeId as string, node]));
-  return nodes.flatMap((node) => {
-    if (node.kind !== "job" || node.commitSha === null) return [];
-    if (node.status === "integrated") return [node.commitSha];
-    const strand = node.parentNodeId === null ? undefined : byId.get(node.parentNodeId);
-    return node.status === "merged" && strand?.status === "integrated" ? [node.commitSha] : [];
-  });
-};
+export { landedJobCommits } from "@nightshift/core";

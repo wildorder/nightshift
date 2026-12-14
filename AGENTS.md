@@ -902,6 +902,94 @@ later program needs and cannot derive; full account in
   membership for the machine principal and two memberships make the acting org
   unresolvable.
 
+- **The Studio's acts (S-02, D-01/D-04; amends A-15a).** The Studio decides and
+  runs, as a client of the plane and nothing else; every write is a route
+  `authorize` names, user principals only, and no new state surface exists.
+  - Ports: the plan page writes through `planActs` (`createHttpPlanActs`,
+    `packages/persistence/src/http/plan-acts.ts`, re-exported through
+    `@nightshift/persistence/http/browser`): answer, request changes, decline
+    and `start`. The run page's pause/resume/cancel go through `dispatches`
+    (`createHttpDispatchControls`, `.../http/dispatch-controls.ts`). Both are
+    optional on `useStudio()`; without a port the controls are not rendered.
+  - Plan page (`apps/studio/src/pages/plan.tsx`, controls in `plan-controls.tsx`):
+    the latest version's kept conversation panel, an answer form per decision
+    (based on the latest version), and request changes / decline behind a
+    confirm with a note. Each act re-reads the draft, versions, documents and check.
+  - Ratify and run: the control always names its version, the exact latest
+    version it shows, and says who wrote it, including a scoped token's name
+    ("not a person"): the owner approves that version, never "latest". The
+    start carries the tier (default from the contract) and, for planned
+    corrections of irreversible decisions, `confirmIrreversible` listing their
+    decision ids; the run control stays disabled until each is ticked, or while
+    the contract, check, corrected decisions or org config are unread. On
+    success it navigates to `/projects/:p/programs/:g/runs/:runId`.
+  - Cost estimate (`apps/studio/src/lib/plan-start.ts`, `startCost`): the same
+    maths as the CLI: `runHoursOf(contract wall-clock seconds, org compute
+    ceilings)` then `estimateUsd(tier, hours)`, both from `@nightshift/core`;
+    the org's ceilings come from `stores.orgConfigs`, defaults until set.
+  - Run page (`components/run/dispatch-controls.tsx`): offered acts follow the
+    dispatch status, core's `mayResume` and the run status. There is no
+    `paused` status: a pause ends `stopped` with failure code `paused`. The
+    dispatch is polled (`pollMs`) while `requested`, `provisioning` or
+    `stopping`, and only then. A stopped run that cannot be resumed (no
+    retained snapshot) stays cancellable; cancel of a paused run ends it at once,
+    and cancel of a running one answers `stopping` and ends once the machine stops.
+    Cancel asks for a confirm.
+  - Tests: `apps/studio/src/test-support.tsx` (`mountStudio`) supplies memory
+    implementations of `planActs` and `dispatches` over the memory stores,
+    recording start requests (and scripted refusals) and dispatch calls for
+    assertions; `planActs`/`dispatches` mount unless `false`.
+    `test/src/planning/studio-acts.test.ts` runs the same HTTP clients against
+    the local instance (scripted GitHub, recording dispatcher): answers,
+    request changes, decline, token-written-version start, irreversible
+    confirmation, and the dispatch lifecycle (pause, resume, cancel of a paused
+    run). The test project cannot import `apps/studio`; the pages are proven in jsdom.
+
+- **The plane's start (`program.start`, A-75).** `apps/api/src/operations/start.ts`
+  is the handler (`POST ${PROGRAM}/starts`); the work is
+  `apps/api/src/runner/plan-start.ts` (`planStart`). A user principal only:
+  every scoped and execution access table says `forbidden`.
+  `operations/start-ratification.ts` (`prepareStartRatification`) is the
+  ratification half: it writes nothing and makes every refusal a ratification
+  makes, then `commit()` writes the enriched version (when the config added
+  something, authored by the starter) and the ratification of exactly that
+  version by its hash.
+  - Order, checks first and nothing written: (1) project, GitHub and
+    `nightshift.config.json` read at the base branch's head; (2) prepare the
+    ratification; (3) effective policy; (4) secrets held; (5) tier;
+    (6) the base, which is the existing program branch's head else the base
+    branch's head (`expectedHead` mismatch is `branch_moved`); (7) carried
+    strands; (8) a live run (`program_run_live`); (9) `checkDispatchAdmission`,
+    against a deps view whose `branchHead` answers the base for a branch not
+    yet made. Then the writes: (a) the program branch, create-only; (b)
+    `commit()` of the ratification; (c) run, root node with plan stamp,
+    checkpoint record, planned decisions, irreversible confirmations, events;
+    (d) `admitDispatch`, the one admission, whose refusal ends the run
+    interrupted. Post-write races are named in A-75 and leave consistent state.
+  - `nightshift run {id} --remote` (`apps/cli/src/commands/run-program.ts`,
+    `runRemote`) now calls `program.start` once: the version from the scratch or
+    `--version`, the tier from `--compute`, the confirmations from
+    `--confirm-irreversible`, and `--project` when there is no clone. It does no
+    local git, branch or push; the plane does all of that. It prints the run id
+    first and watches as before, and it keeps the cancel-and-retry of a
+    superseded paused run. The local run is unchanged. `program_run_live` from
+    the start now carries `programId` and `liveRunId` in the body.
+  - `GitHubStartClient` (`packages/core/src/ports/github.ts`) is the port:
+    `fileAt`, `createBranch` (create-only, a contents:write token for the one
+    repository; an existing ref is left and its head returned) and `compare`.
+    It has no update, force or delete of a ref, and a test asserts that. The
+    GitHub App client (`apps/api/src/github/app.ts`) implements it; `ApiDeps.github`
+    lacking any of the three is a 501 `github_unavailable`.
+  - The carry-over rule lives once, in `packages/core/src/rules/carry-over.ts`
+    (`carriedStrandsOf`, records only, with `isOnBase` supplied by the caller).
+    It has two answerers: `packages/execution/src/carry-over.ts`
+    (`carriedStrandsFor`, local `git merge-base --is-ancestor`) and the plane's
+    GitHub compare (`behindBy === 0`).
+  - The browser-safe client is `startProgram` in
+    `packages/persistence/src/http/start.ts` (no `node:` import; re-exported
+    through `./browser` for the Studio and used by the Node planning client's
+    `start`).
+
 ### Dependency Versions (pin these)
 
 | Package | Version | Introduced |

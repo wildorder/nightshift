@@ -142,3 +142,16 @@ describe("measurement summaries (P20)", () => {
     }
   });
 });
+
+describe("starting a program (program.start)", () => {
+  it("is forbidden to the examiner and the arbiter: a start is a person's act", () => {
+    expect(EXAMINER_ACCESS["program.start"]).toBe("forbidden");
+    expect(ARBITER_ACCESS["program.start"]).toBe("forbidden");
+    for (const role of ["examiner", "arbiter"] as const) {
+      expect(authorize(principal(role), "program.start", target(OWN_NODE))).toMatchObject({
+        allowed: false,
+        reason: "execution_forbidden_operation",
+      });
+    }
+  });
+});

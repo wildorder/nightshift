@@ -3,8 +3,11 @@
  *
  * A thin client (A-16). It holds no domain logic, no routing and no execution
  * logic: `nightshift run` calls `startRun` from `@nightshift/execution`, the
- * same function the MCP server's `run.start` calls, and every control-plane
- * write goes through `@nightshift/persistence/http`. The one thing that is
+ * same function the MCP server's `run.start` calls (a local run), and every
+ * control-plane write goes through `@nightshift/persistence/http`.
+ * `nightshift run --remote` is thinner still: it carries the owner's yes to the
+ * plane's `program.start`, which ratifies, makes the branch and dispatches, and
+ * then watches; no git command runs on that path. The one thing that is
  * genuinely the CLI's own is the interactive sign-in — authorization code with
  * PKCE against the loopback redirect the data stack reserves — because there is
  * nowhere else for it to live: it needs a browser and a human.
@@ -61,8 +64,6 @@ export { type PreflightOptions, preflight } from "./commands/preflight.js";
 export { createProject, type ProjectCreateOptions } from "./commands/project-create.js";
 export { type RateAction, type RateOptions, rateRun } from "./commands/rate.js";
 export {
-  assertRemoteReady,
-  dispatchRun,
   REMOTE_NEEDS_PLAN,
   type RemoteOptions,
   remoteCancel,

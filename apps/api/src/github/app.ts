@@ -25,6 +25,7 @@ import {
   GitHubAccessMissing,
   type GitHubAppClient,
   type GitHubPromotionClient,
+  type GitHubStartClient,
   type PullRequestFacts,
 } from "@nightshift/core";
 
@@ -79,7 +80,7 @@ interface RawPull {
 
 export const createGitHubAppClient = (
   options: GitHubAppOptions,
-): GitHubAppClient & GitHubPromotionClient => {
+): GitHubAppClient & GitHubPromotionClient & GitHubStartClient => {
   const doFetch = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const base = options.apiBase ?? "https://api.github.com";
@@ -290,6 +291,49 @@ export const createGitHubAppClient = (
     },
     readToken,
     writeToken,
+    fileAt: async (installationId, repository, ref, path) => {
+      const { token } = await readToken(installationId, [repository]);
+      const encoded = path.split("/").map(encodeURIComponent).join("/");
+      const { status, body } = await call<{
+        content?: string;
+        encoding?: string;
+        message?: string;
+      }>(
+        `token ${token}`,
+        "GET",
+        `/repos/${repository}/contents/${encoded}?ref=${encodeURIComponent(ref)}`,
+      );
+      if (status === 404) return undefined;
+      if (status !== 200 || typeof body?.content !== "string" || body.encoding !== "base64") {
+        throw new GitHubError(status, "contents", body?.message ?? "no file content");
+      }
+      return Buffer.from(body.content, "base64").toString("utf8");
+    },
+    createBranch: async (installationId, repository, branch, sha) => {
+      const { token } = await writeToken(installationId, repository);
+      const created = await call<{ message?: string }>(
+        `token ${token}`,
+        "POST",
+        `/repos/${repository}/git/refs`,
+        { ref: `refs/heads/${branch}`, sha },
+      );
+      if (created.status === 201) return { created: true as const };
+      if (
+        created.status !== 422 ||
+        !/reference already exists/i.test(created.body?.message ?? "")
+      ) {
+        throw new GitHubError(created.status, "git/refs", created.body?.message ?? "");
+      }
+      const existing = await call<{ object?: { sha?: string }; message?: string }>(
+        `token ${token}`,
+        "GET",
+        `/repos/${repository}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`,
+      );
+      if (existing.status !== 200 || existing.body?.object?.sha === undefined) {
+        throw new GitHubError(existing.status, "git/ref", existing.body?.message ?? "no head");
+      }
+      return { created: false as const, head: existing.body.object.sha };
+    },
     compare: async (installationId, repository, baseBranch, head) => {
       const path = `/repos/${repository}/compare/${encodeURIComponent(baseBranch)}...${encodeURIComponent(head)}`;
       interface Page {

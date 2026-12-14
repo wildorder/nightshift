@@ -1,7 +1,8 @@
 /**
- * The plan page (P21): a program's plan draft as the control plane holds it,
- * read-only (D-04). Answering, requesting changes, declining and ratifying are
- * done with the CLI; nothing on this page writes.
+ * The plan page (P21): a program's plan draft as the control plane holds it, and
+ * the whole review surface (D-01): the conversation, the plan, the decisions to
+ * answer, and the acts a person takes (answer, request changes, decline, ratify
+ * and run) through the `planActs` port, with controls rendered from the draft's state.
  */
 import type {
   PlanDraft,
@@ -30,6 +31,7 @@ import {
 } from "../lib/plan-draft.js";
 import { readAll } from "../lib/read-all.js";
 import { useStudio } from "../studio.js";
+import { AnswerForm, ReviewActions, RunControl } from "./plan-controls.js";
 import { useProjectId } from "./project.js";
 
 const Panel = ({
@@ -58,6 +60,8 @@ interface Documents {
   readonly contracts: ReadonlyMap<number, ParsedContract>;
   /** The latest version's plan document, if retrievable. */
   readonly plan: string | undefined;
+  /** The latest version's kept conversation, if it has one and it is retrievable. */
+  readonly conversation: string | undefined;
 }
 
 const attempt = async <T,>(read: () => Promise<T | undefined>): Promise<T | undefined> => {
@@ -72,7 +76,12 @@ const usePlanDocuments = (scope: ProgramScope, versions: readonly PlanDraftVersi
   const { documents } = useStudio();
   const latest = versions[versions.length - 1];
   return useQuery({
-    queryKey: ["plan-draft-documents", scope.programId, versions.map((v) => v.contract.sha256)],
+    queryKey: [
+      "plan-draft-documents",
+      scope.programId,
+      versions.map((v) => v.contract.sha256),
+      latest?.conversation?.sha256,
+    ],
     enabled: latest !== undefined && documents !== undefined,
     queryFn: async (): Promise<Documents> => {
       const contracts = new Map<number, ParsedContract>();
@@ -91,7 +100,14 @@ const usePlanDocuments = (scope: ProgramScope, versions: readonly PlanDraftVersi
               () =>
                 documents?.planDocument(scope, latest.plan.sha256) ?? Promise.resolve(undefined),
             );
-      return { contracts, plan };
+      const conversationSha = latest?.conversation?.sha256;
+      const conversation =
+        conversationSha === undefined
+          ? undefined
+          : await attempt(
+              () => documents?.planDocument(scope, conversationSha) ?? Promise.resolve(undefined),
+            );
+      return { contracts, plan, conversation };
     },
   });
 };
@@ -146,9 +162,12 @@ const CheckPanel = ({
 const DecisionRow = ({
   decision,
   source,
+  form,
 }: {
   readonly decision: PlannedDecision;
   readonly source: ReturnType<typeof decisionAnswers>[number]["source"];
+  /** The answer form, when this person may answer. */
+  readonly form?: React.ReactNode;
 }) => (
   <li className="grid gap-1 rounded-md border p-3 text-sm" data-decision={decision.id}>
     <p>
@@ -160,9 +179,10 @@ const DecisionRow = ({
       {decision.leaning === undefined ? "" : ` · leaning: ${decision.leaning}`}
     </p>
     {decision.answer === undefined ? (
-      <p>
+      <div>
         <StatusBadge status="pending" label="unanswered" />
-      </p>
+        {form}
+      </div>
     ) : (
       <div>
         <p>
@@ -186,9 +206,11 @@ const DecisionRow = ({
 const ContractPanels = ({
   contract,
   answers,
+  answerForm,
 }: {
   readonly contract: ProgramContract;
   readonly answers: ReturnType<typeof decisionAnswers>;
+  readonly answerForm?: (decision: PlannedDecision) => React.ReactNode;
 }) => (
   <>
     <Panel title="Stories">
@@ -240,6 +262,7 @@ const ContractPanels = ({
               key={answer.decision.id}
               decision={answer.decision}
               source={answer.source}
+              form={answerForm?.(answer.decision)}
             />
           ))}
         </ul>
@@ -349,6 +372,30 @@ const VersionsPanel = ({
   </Panel>
 );
 
+const ConversationPanel = ({
+  latest,
+  docs,
+  available,
+}: {
+  readonly latest: PlanDraftVersion | undefined;
+  readonly docs: ReturnType<typeof usePlanDocuments>;
+  readonly available: boolean;
+}) => (
+  <Panel title="Conversation">
+    {latest?.conversation === undefined ? (
+      <Muted>This version has no kept conversation.</Muted>
+    ) : !available || docs.isError ? (
+      <Muted>The conversation is not retrievable.</Muted>
+    ) : docs.isPending ? (
+      <Muted>Loading the conversation…</Muted>
+    ) : docs.data.conversation === undefined ? (
+      <Muted>The conversation is not retrievable.</Muted>
+    ) : (
+      <Markdown text={docs.data.conversation} label="Conversation" />
+    )}
+  </Panel>
+);
+
 const ActsPanel = ({ draft }: { readonly draft: PlanDraft }) => (
   <Panel title="Recorded acts">
     {draft.acts.length === 0 ? (
@@ -368,7 +415,7 @@ const ActsPanel = ({ draft }: { readonly draft: PlanDraft }) => (
 );
 
 export const PlanPage = () => {
-  const { stores, drafts, documents } = useStudio();
+  const { stores, drafts, documents, planActs } = useStudio();
   const projectId = useProjectId();
   const { programId } = useParams();
   const scope: ProgramScope = { projectId, programId: programId as ProgramScope["programId"] };
@@ -427,6 +474,7 @@ export const PlanPage = () => {
     );
   }
 
+  const settledDraft = draft.state === "ratified" || draft.state === "declined";
   const latestContract =
     latest === undefined ? undefined : docs.data?.contracts.get(latest.version);
 
@@ -444,10 +492,15 @@ export const PlanPage = () => {
             {draft.latestVersion} · plan hash{" "}
             <code className="font-mono">{shortSha(latest?.planHash)}</code>
           </p>
-          <p className="mt-2 text-sm text-muted-foreground">
-            This page only reads. Answering, requesting changes and approving are done with the CLI
-            (<code className="font-mono">nightshift plan ...</code>).
-          </p>
+          {planActs === undefined || latest === undefined ? (
+            <p className="mt-2 text-sm text-muted-foreground">
+              This Studio cannot act on the draft: it only shows it.
+            </p>
+          ) : (
+            <div className="mt-3">
+              <ReviewActions draft={draft} scope={scope} version={latest.version} />
+            </div>
+          )}
         </Panel>
         <CheckPanel
           available={drafts !== undefined && !check.isError}
@@ -463,6 +516,13 @@ export const PlanPage = () => {
           <ContractPanels
             contract={latestContract.contract}
             answers={decisionAnswers(latestContract.contract, versions, docs.data.contracts)}
+            {...(planActs === undefined || latest === undefined || settledDraft
+              ? {}
+              : {
+                  answerForm: (d: PlannedDecision) => (
+                    <AnswerForm decision={d} scope={scope} basedOn={latest.version} />
+                  ),
+                })}
           />
         ) : (
           <Panel title="Contract">
@@ -471,6 +531,18 @@ export const PlanPage = () => {
             </p>
           </Panel>
         )}
+        {planActs === undefined || latest === undefined ? null : (
+          <Panel title="Ratify and run">
+            <RunControl
+              draft={draft}
+              scope={scope}
+              latest={latest}
+              contract={latestContract?.ok ? latestContract.contract : undefined}
+              check={check.isPending ? undefined : check.data}
+            />
+          </Panel>
+        )}
+        <ConversationPanel latest={latest} docs={docs} available={documents !== undefined} />
         {docs.data?.plan === undefined ? null : (
           <Panel title="Plan document">
             <Markdown text={docs.data.plan} label="Plan document" />

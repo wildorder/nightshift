@@ -189,6 +189,7 @@ describe("what a token can no longer reach", () => {
 /** The operations that are a person's alone: a token is not a person. */
 const PERSON_ONLY = [
   "program.ratify",
+  "program.start",
   "planDraft.answer",
   "planDraft.requestChanges",
   "planDraft.decline",

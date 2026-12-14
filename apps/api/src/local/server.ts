@@ -30,6 +30,7 @@ import type {
   Clock,
   Envelope,
   GitHubAppClient,
+  GitHubStartClient,
   NightshiftStores,
   PlanDocumentStore,
 } from "@nightshift/core";
@@ -108,7 +109,7 @@ export interface LocalServerOptions {
   /** Seals an org's provider keys (P10, D-P10-23). Absent, the credential routes answer 501. */
   readonly envelope?: Envelope;
   /** The Nightshift GitHub App (P10, D-P10-02). Absent, the installation routes answer 501. */
-  readonly github?: GitHubAppClient;
+  readonly github?: GitHubAppClient & Partial<GitHubStartClient>;
   /** Provisions accepted dispatches (P10, D-P10-18). Absent, the dispatch routes answer 501. */
   readonly dispatcher?: Dispatcher;
 }
