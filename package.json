@@ -40,7 +40,9 @@
     "remote": "node scripts/remote.mjs",
     "verify": "npm run build && npm run typecheck && npm run lint && npm test && npm run synth && npm run check:sterility",
     "studio": "npm run dev --workspace @nightshift/studio",
-    "local:e2e": "npm run build && vitest run --project test src/local"
+    "local:e2e": "npm run build && vitest run --project test src/local",
+    "package": "npm run build && node scripts/package.mjs",
+    "package:smoke": "npm run package && node scripts/package-smoke.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.13",

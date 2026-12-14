@@ -51,8 +51,10 @@ human's attention there.
 Run `nightshift --help` once. It must list `plan put`, `plan show`, `plan check`, `plan ratify`,
 `preflight`, `run` and `land`. If it does not, the `nightshift` on the PATH is
 an older tool with the same name, and nothing below will work: stop and say so
-(the fix on this machine is `npm link` from the Nightshift repository's
-`apps/cli`), rather than checking anything by hand.
+(the fix is `npm install -g nightshift`, after `npm uninstall -g
+@wildorder/nightshift` if that older package is installed; or `npm link` from
+the Nightshift repository's `apps/cli` when working on Nightshift itself),
+rather than checking anything by hand.
 
 ## 1. Load the context
 

@@ -220,7 +220,9 @@ const nodeLaunch: Launch = (file, args, onLine) =>
 
 /**
  * In the workspace the CLI sits at `apps/cli/{src,dist}`, beside the skills and
- * the server it hands over. Publishing the package is not in v1 (P7 §5).
+ * the server it hands over. The `nightshift` npm package repeats that layout
+ * with its own root standing in for the repository's (A-76,
+ * `scripts/package.mjs`), so this one path serves both.
  */
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 

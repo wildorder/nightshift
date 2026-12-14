@@ -158,7 +158,7 @@ not ship: --stage <stage>, --api <url>, --auth-domain <domain>, --client-id <id>
 They are remembered in your profile.`;
 
 /** Bumped by hand. The CLI has no release train of its own in v1. */
-export const VERSION = "0.0.0";
+export const VERSION = "0.1.0";
 
 /** Reads one option that must be present and non-empty. */
 const required = (values: Record<string, unknown>, name: string, usage: string): string => {

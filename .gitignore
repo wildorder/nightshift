@@ -12,3 +12,4 @@ worktrees/
 .env.*
 .claude/settings.local.json
 .tmp-*
+.release/

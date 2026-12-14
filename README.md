@@ -15,17 +15,19 @@ all of it, live. Claude Code and Codex are the harnesses today.
 
 ## Quick start
 
-You need Node 24, git, and Claude Code or Codex signed in on your machine. No
-cloud account.
+You need Node 24 or later, git, and Claude Code or Codex signed in on your
+machine. No cloud account.
 
 ```sh
-git clone https://github.com/wildorder/nightshift.git && cd nightshift
-npm ci
-npm run build
-(cd apps/cli && npm link)                 # puts `nightshift` on your PATH
+npm install -g nightshift                # puts `nightshift` on your PATH
 
 nightshift local                         # the control plane, on this machine
 ```
+
+If you have the older `@wildorder/nightshift` installed, uninstall it first
+(`npm uninstall -g @wildorder/nightshift`); both install a `nightshift` command.
+To work on Nightshift itself, build from a clone instead: `npm ci && npm run
+build`, then `(cd apps/cli && npm link)`.
 
 `nightshift local` runs the whole control plane in one process on
 `127.0.0.1:47820`, over a SQLite file in your state directory, and opens the

@@ -88,3 +88,8 @@ jobs:
 
       - name: Sterility
         run: npm run check:sterility
+
+      # The npm package as a customer gets it (A-76): packed, installed from the
+      # tarball into a throwaway prefix, and driven from outside the checkout.
+      - name: Package
+        run: node scripts/package.mjs && node scripts/package-smoke.mjs
