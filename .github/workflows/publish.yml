@@ -1,0 +1,88 @@
+name: Publish
+
+# Publishes @wildorder/nightshift to npm (A-76) when a version tag is pushed:
+#
+#   git tag v1.0.0 && git push origin v1.0.0
+#
+# The tag must name the CLI's VERSION (apps/cli/src/cli.ts) and point at a
+# commit on `main` whose CI push run passed. That run already proved the commit
+# on Linux and Windows, so this workflow does not run the suite again; it builds
+# the package, proves the tarball installs and works, and publishes it.
+#
+# Authentication is npm trusted publishing: GitHub's OIDC identity for this
+# workflow, configured once on npmjs.com for the package (repository
+# wildorder/nightshift, workflow publish.yml). No npm token is stored anywhere,
+# and the release carries a provenance attestation linking it to this run.
+on:
+  push:
+    tags:
+      - "v*"
+
+# Two tags pushed together publish one after the other, never at once.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Read CI's runs for the tagged commit.
+      actions: read
+      # npm trusted publishing and provenance.
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing needs npm 11.5.1 or later.
+      - name: Update npm
+        run: npm install --global npm@^11.5.1
+
+      - name: The tag names the CLI's version
+        run: |
+          version=$(sed -n 's/^export const VERSION = "\(.*\)";$/\1/p' apps/cli/src/cli.ts)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the CLI's VERSION $version"
+            exit 1
+          fi
+
+      - name: Main's CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+            --event push --commit "$GITHUB_SHA" --json conclusion \
+            --jq '[.[] | select(.conclusion == "success")] | length')
+          if [ "$passed" = "0" ]; then
+            echo "::error::no passing CI push run on main for $GITHUB_SHA; tag a commit main's CI has proven"
+            exit 1
+          fi
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Package
+        run: node scripts/package.mjs
+
+      - name: Smoke
+        run: node scripts/package-smoke.mjs
+
+      - name: Publish
+        run: npm publish .release/nightshift --provenance --access public
