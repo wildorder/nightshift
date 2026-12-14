@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Assemble the `nightshift` npm package in `.release/nightshift`.
+ * Assemble the `@wildorder/nightshift` npm package in `.release/nightshift`.
  *
  * Usage: npm run build && node scripts/package.mjs
  *
@@ -10,7 +10,7 @@
  * and the MCP server finds its sibling binaries from `import.meta.url`. Both work
  * unchanged because the package root stands in for the repository root:
  *
- *   package.json                 name `nightshift`, bin `nightshift`
+ *   package.json                 name `@wildorder/nightshift`, bin `nightshift`
  *   apps/{cli,mcp,api}/dist/     the built apps (no tests, no declarations)
  *   apps/studio/dist/            the built Studio
  *   skills/                      what `nightshift init` installs
@@ -170,7 +170,7 @@ for (const file of ["README.md", "LICENSE", "NOTICE"]) {
 
 const cliManifest = readJson(join(ROOT, "apps", "cli", "package.json"));
 const manifest = {
-  name: "nightshift",
+  name: "@wildorder/nightshift",
   version: VERSION,
   description: rootManifest.description,
   license: rootManifest.license,
@@ -188,6 +188,8 @@ const manifest = {
     ...Object.fromEntries(bundled.map((name) => [name, VERSION])),
   },
   bundleDependencies: bundled,
+  // A scoped package is private unless it says otherwise.
+  publishConfig: { access: "public" },
   repository: rootManifest.repository,
   bugs: rootManifest.bugs,
   homepage: rootManifest.homepage,

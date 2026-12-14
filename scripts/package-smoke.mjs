@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Prove the `nightshift` npm package works the way a customer gets it.
+ * Prove the `@wildorder/nightshift` npm package works the way a customer gets it.
  *
  * Usage: npm run package:smoke   (builds and assembles the package first)
  *
@@ -102,7 +102,7 @@ const main = async () => {
   await startLocal(bin, env);
   await initRepository(run, home);
   await checkMcp(home, prefix, env);
-  step(`nightshift@${version} works from its tarball`);
+  step(`@wildorder/nightshift@${version} works from its tarball`);
 };
 
 /** 2. The local control plane, and the Studio it serves. */

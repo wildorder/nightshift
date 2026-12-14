@@ -19,13 +19,11 @@ You need Node 24 or later, git, and Claude Code or Codex signed in on your
 machine. No cloud account.
 
 ```sh
-npm install -g nightshift                # puts `nightshift` on your PATH
+npm install -g @wildorder/nightshift     # puts `nightshift` on your PATH
 
 nightshift local                         # the control plane, on this machine
 ```
 
-If you have the older `@wildorder/nightshift` installed, uninstall it first
-(`npm uninstall -g @wildorder/nightshift`); both install a `nightshift` command.
 To work on Nightshift itself, build from a clone instead: `npm ci && npm run
 build`, then `(cd apps/cli && npm link)`.
 
