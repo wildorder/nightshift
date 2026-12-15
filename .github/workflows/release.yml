@@ -1,4 +1,4 @@
-name: Publish
+name: Release
 
 # Publishes @wildorder/nightshift to npm (A-76) when a version tag is pushed:
 #
@@ -13,7 +13,7 @@ name: Publish
 #
 # Authentication is npm trusted publishing: GitHub's OIDC identity for this
 # workflow, configured once on npmjs.com for the package (repository
-# wildorder/nightshift, workflow publish.yml). No npm token is stored anywhere,
+# wildorder/nightshift, workflow release.yml: the name must match). No npm token is stored anywhere,
 # and the release carries a provenance attestation linking it to this run.
 on:
   push:
@@ -70,8 +70,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           passed=0
-          for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main               --event push --commit "$GITHUB_SHA" --json databaseId --jq '.[].databaseId'); do
-            ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs"               --jq '[.jobs[] | select(.name == "verify (ubuntu-latest)" and .conclusion == "success")] | length')
+          for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+              --event push --commit "$GITHUB_SHA" --json databaseId --jq '.[].databaseId'); do
+            ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
+              --jq '[.jobs[] | select(.name == "verify (ubuntu-latest)" and .conclusion == "success")] | length')
             passed=$((passed + ok))
           done
           if [ "$passed" = "0" ]; then
